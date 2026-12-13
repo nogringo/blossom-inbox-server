@@ -1,6 +1,6 @@
 # blossom-server
 
-## Unreleased
+## 7.0.0 - 2026-12-13
 
 ### Major Changes
 
@@ -11,7 +11,8 @@
 - Only take the dedup shortcut of `HEAD /upload`, `PUT /upload`, `PUT /mirror`, and `PUT /media` for a signer that already pins the blob. Anyone else sends the
   whole blob and gets the response of a new upload, including its `201` status and a fresh `uploaded` time.
 - Restrict `GET /list/<pubkey>` to a `list` token signed by that pubkey, and remove the `list.requireAuth` and `list.allowListOthers` options.
-- Preview blobs in the admin dashboard through `/admin/blobs/<sha256>/content`, behind its Basic Auth.
+- Preview blobs in the admin console through `/admin/api/blobs/<sha256>/content`, behind its Basic Auth, since blob URLs need a pinner's token.
+- Refuse `storage.s3.publicURL` at startup and proxy every S3 download, since a public bucket would let anyone read a blob from its hash.
 
 ### Minor Changes
 
@@ -21,13 +22,52 @@
 - Check storage rules and `upload.requirePubkeyInRule` against the `p` pubkeys when a token names some, and refuse a `p` pubkey the rules do not accept with
   `403 Forbidden`. A server with `requirePubkeyInRule` enabled now accepts blobs pinned for its listed pubkeys from any signer, including one-time keys.
 - Record when each owner pinned a blob. Owners recorded before this release report the blob's upload time as their pin date.
-- Add the `landing.showStats` option to hide the "Server Stats" section of the landing page.
+- Apply admin pubkey bans to the `p` pubkeys of `upload` and `pin` tokens as well as to their signer, since the signer can be a one-time key.
 
 ### Patch Changes
 
 - Refresh a blob's last-access time when a deduplicated upload, mirror, or media request pins it, instead of resetting it to the original upload time.
+
+## 6.5.0 - 2026-11-21
+
+### Minor Changes
+
+- Strip source metadata and chapters from new `/media` video transcodes unless `media.video.keepMetadata` is enabled.
+- Add `media.optimizeByDefault` to pre-select optimization in the landing uploader.
+- Add MIME-prefix filtering with `?type=` on `GET /list/:pubkey`, treating untyped uploads as `application/octet-stream`.
+- Replace `/admin` with a console featuring content previews, bulk deletion, Nostr profiles, report moderation, and global search.
+- Add an admin rule builder with upload checks and pruning controls, preserving YAML comments and hot-reloading `storage.rules`, with config export for
+  read-only files.
+- Add optional `enabled` and `note` fields to storage rules.
+- Add admin pubkey and blob bans to block uploads, mirrors, and reports from banned users and delete and prevent re-uploading banned blobs.
+- Add `nip05Domains` storage allowlists, refreshed from domain Nostr directories every `storage.nip05.refreshIntervalMs`.
+- Add storage rule `basis: uploaded` to expire blobs a fixed time after upload instead of after last access.
+- Add `network.trustedProxies` and `network.clientIpHeader` to resolve client IPs behind reverse proxies.
+- Add opt-in Prometheus `metrics` for HTTP, storage, workers, and pruning, plus a Docker Compose `monitoring` profile.
+
+### Patch Changes
+
+- Improve landing upload and mirror throughput with bounded concurrency, batched authorization, and progress preserved across uploader tabs.
+- Bound media processing resources and video subprocess execution on `/media`, `/upload`, and `/mirror` (#75).
+- Fix MIME detection hangs on malformed ASF uploads by upgrading `file-type` to v22 (GHSA-5v7r-6r5c-r473).
+- Reject fractional and unsafe BUD-11 `created_at` timestamps with HTTP 400 (#73).
+- Restore S3 `publicURL` redirects for blob downloads, including Range requests, instead of returning 404 (#68).
+- Keep blob records until storage deletion succeeds so failed prune deletions are retried (#33).
+- Reject cross-site admin mutations and throttle failed `/admin` logins per IP with exponential backoff (#74).
+- Revalidate the landing page and public assets so browsers receive updates after deployment.
+
+## 6.4.2 - 2026-11-06
+
+### Minor Changes
+
+- Add the `landing.showStats` option to hide the "Server Stats" section of the landing page; contributed by [@nogringo](https://github.com/nogringo) in
+  [#70](https://github.com/hzrd149/blossom-server/pull/70).
+
+### Patch Changes
+
 - Fix the `docker-compose.yml` health check, which always marked the container unhealthy because the image has no `wget`. It now probes with Deno and also
-  passes when the landing page is disabled.
+  passes when the landing page is disabled; contributed by [@nogringo](https://github.com/nogringo) in [#69](https://github.com/hzrd149/blossom-server/pull/69).
+- Fix the landing page showing two nested scrollbars by disabling the window.nostr.js page overflow style injection.
 
 ## 6.4.1 - 2026-10-06
 

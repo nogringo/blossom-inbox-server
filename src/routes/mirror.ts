@@ -3,10 +3,11 @@
  *
  * Pipeline (main thread unless noted):
  *   1.  config.mirror.enabled check → 403
- *   2.  BUD-11 auth check (t="upload") → 401/403, malformed p tags → 400
+ *   2.  BUD-11 auth check (t="upload") → 401/403, malformed p tags → 400; banned pubkey → 403
  *   3.  Parse JSON body { url } → 400
  *   4.  Validate URL scheme (http/https only) → 400
- *   5.  Pre-fetch pubkey allowlist (403 for a refused p pubkey) and worker-capacity checks
+ *   5.  Pre-fetch pubkey allowlist (403 for a refused p pubkey) and worker-capacity checks;
+ *       requested hash (URL path or single auth x tag) banned → 403
  *   6.  SSRF guard per fetch hop: literal-IP check (full IPv4/IPv6 incl.
  *       IPv4-mapped/NAT64/6to4/ULA/link-local) + resolve-then-validate of
  *       A/AAAA records; redirects followed manually (≤ 3 hops, re-validated
@@ -21,6 +22,7 @@
  *  13.  BUD-11 x-tag verification (post-hash, strict):
  *         - Auth present + 0 x tags → 403 (x tag is REQUIRED for PUT /mirror)
  *         - Auth present + x tags present but none matches hash → 403
+ *  13b. Downloaded hash banned → 403
  *  14.  Dedup guard: if the signer already pins the blob, skip rename, pin it, return descriptor
  *  15.  Atomic Deno.rename(tmpPath → <storageDir>/<hash>[.<ext>])
  *  16.  insertBlob() — metadata write
@@ -47,12 +49,27 @@ import type { IBlobStorage, WriteSession } from "../storage/interface.ts";
 import { getPool, WorkerJobError } from "../workers/pool.ts";
 import { byteCapGuard } from "../utils/streams.ts";
 import type { Config } from "../config/schema.ts";
+import type { ServerRuntime } from "../runtime.ts";
 import { mimeToExt } from "../utils/mime.ts";
 import { type Nip94Tag, nip94Tags, optionalNip94Tags } from "../utils/nip94.ts";
 import { getBaseUrl, getBlobUrl } from "../utils/url.ts";
 import { acceptsMimeType, findRefusedPubkey, getFileRule, pubkeyAllowedByRules } from "../prune/rules.ts";
 import { extractDimensions } from "../optimize/dimensions.ts";
 import { checkLiteralHost, parseIPv4, parseIPv6, validateResolvedRecords } from "../utils/ip-guard.ts";
+import { BLOB_BLOCKED_REASON, isAuthPubkeyBanned, rejectBannedPubkey, rejectBlockedBlob } from "./moderation-guard.ts";
+
+const SHA256_IN_PATH_RE = /([0-9a-f]{64})(?:\.[a-z0-9]{1,10})?\/?$/i;
+
+/**
+ * The hash a mirror request asks for, known before fetching: the hash at the end of the URL
+ * path (Blossom blob URLs), otherwise the single x tag of the auth event. Null when unknown.
+ */
+export function requestedMirrorHash(url: URL, auth: { tags: string[][] } | undefined): string | null {
+  const fromPath = SHA256_IN_PATH_RE.exec(url.pathname)?.[1]?.toLowerCase();
+  if (fromPath) return fromPath;
+  const xTags = auth?.tags.filter((t) => t[0] === "x" && /^[0-9a-f]{64}$/.test(t[1] ?? "")) ?? [];
+  return xTags.length === 1 ? xTags[0][1] : null;
+}
 
 /** BUD-02 Blob Descriptor (same shape as upload route) */
 interface BlobDescriptor {
@@ -212,6 +229,7 @@ export function buildMirrorRouter(
   db: Client,
   storage: IBlobStorage,
   config: Config,
+  runtime: ServerRuntime,
 ): Hono<{ Variables: BlossomVariables }> {
   const app = new Hono<{ Variables: BlossomVariables }>();
 
@@ -254,6 +272,11 @@ export function buildMirrorRouter(
       }
     }
     const pinners = pinTargets.length > 0 ? pinTargets : [auth?.pubkey ?? "anonymous"];
+
+    if (isAuthPubkeyBanned(ctx, runtime.moderation)) {
+      debug(debugPrefix, "rejected: pubkey is banned");
+      return rejectBannedPubkey(ctx);
+    }
 
     let mirrorUrl: URL;
     try {
@@ -298,7 +321,7 @@ export function buildMirrorRouter(
     // make the server issue outbound requests it would never store for them.
     if (
       config.upload.requirePubkeyInRule && pinTargets.length === 0 &&
-      !pubkeyAllowedByRules(auth?.pubkey, config.storage.rules, true)
+      !pubkeyAllowedByRules(auth?.pubkey, runtime.rules.current(), true)
     ) {
       debug(
         debugPrefix,
@@ -310,13 +333,20 @@ export function buildMirrorRouter(
         "Pubkey not authorized by any storage rule",
       );
     }
-    const refusedTarget = pinTargets.find((pubkey) => !pubkeyAllowedByRules(pubkey, config.storage.rules, config.upload.requirePubkeyInRule));
+    const refusedTarget = pinTargets.find((pubkey) => !pubkeyAllowedByRules(pubkey, runtime.rules.current(), config.upload.requirePubkeyInRule));
     if (refusedTarget) {
       debug(
         debugPrefix,
         `rejected: pin pubkey ${refusedTarget.slice(0, 8)} not authorized by any storage rule (pre-fetch)`,
       );
       return errorResponse(ctx, 403, `Server refuses to pin blobs for ${refusedTarget}`);
+    }
+
+    // Moderation: refuse a requested hash that is banned before any outbound fetch.
+    const requestedHash = requestedMirrorHash(mirrorUrl, auth);
+    if (requestedHash && (await runtime.moderation.isHashBanned(requestedHash))) {
+      debug(debugPrefix, `rejected: requested blob is blocked — ${requestedHash.slice(0, 8)} (pre-fetch)`);
+      return rejectBlockedBlob(ctx);
     }
 
     if (getPool().available === 0) {
@@ -398,7 +428,7 @@ export function buildMirrorRouter(
 
     const mimeRule = getFileRule(
       { mimeType, pubkey: auth?.pubkey },
-      config.storage.rules,
+      runtime.rules.current(),
       config.upload.requirePubkeyInRule,
     );
     if (!mimeRule && pinTargets.length === 0) {
@@ -424,7 +454,7 @@ export function buildMirrorRouter(
     const refusedPubkey = findRefusedPubkey(
       mimeType,
       pinTargets,
-      config.storage.rules,
+      runtime.rules.current(),
       config.upload.requirePubkeyInRule,
     );
     if (refusedPubkey) {
@@ -433,7 +463,7 @@ export function buildMirrorRouter(
         debugPrefix,
         `rejected: no storage rule matches pin pubkey ${refusedPubkey.slice(0, 8)}, mime=${mimeType}`,
       );
-      if (!acceptsMimeType(mimeType, config.storage.rules)) {
+      if (!acceptsMimeType(mimeType, runtime.rules.current())) {
         return errorResponse(ctx, 415, `Server does not accept ${mimeType} blobs`);
       }
       return errorResponse(ctx, 403, `Server refuses to pin blobs for ${refusedPubkey}`);
@@ -576,6 +606,13 @@ export function buildMirrorRouter(
           `Auth token does not authorize mirroring blob ${hash}`,
         );
       }
+    }
+
+    // Moderation: the downloaded content is checked again (the origin may serve other bytes).
+    if (await runtime.moderation.isHashBanned(hash)) {
+      await storage.abortWrite(session).catch(() => {});
+      debug(debugPrefix, `rejected: blob is banned — ${hash.slice(0, 8)}`);
+      return errorResponse(ctx, 403, BLOB_BLOCKED_REASON);
     }
 
     const ext = mimeToExt(mimeType);
