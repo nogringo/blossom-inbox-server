@@ -22,6 +22,8 @@ import { insertBlob, insertBlobRecord, insertMediaThumbnail } from "../../src/db
 import { LocalStorage } from "../../src/storage/local.ts";
 import { initPool } from "../../src/workers/pool.ts";
 import { buildApp } from "../../src/server.ts";
+import { HttpMetrics } from "../../src/metrics/http.ts";
+import { instrumentStorage } from "../../src/metrics/storage.ts";
 import { ConfigSchema } from "../../src/config/schema.ts";
 import type { Hono } from "@hono/hono";
 import type { MiddlewareHandler } from "@hono/hono";
@@ -154,7 +156,8 @@ Deno.test({
       upload: { enabled: true },
     });
 
-    app = await buildApp(db, storage, config);
+    const metrics = new HttpMetrics("test");
+    app = await buildApp(db, instrumentStorage(storage, metrics.operations, "local"), config, { metrics });
 
     // Upload the test blob
     blobHash = await sha256Hex(BLOB_DATA);
@@ -181,6 +184,39 @@ Deno.test({
       db.close();
       await Deno.remove(tmpDir, { recursive: true });
     };
+  },
+  ...testOpts,
+});
+
+Deno.test({
+  name: "blob GET and HEAD reject malformed auth with 400, not 500",
+  async fn() {
+    const valid = makeUploadAuth(blobHash);
+    const malformedValues: unknown[] = [
+      { kind: 24242, created_at: 1700000000, tags: null },
+      { ...valid, tags: null },
+      { ...valid, tags: [null] },
+      { ...valid, tags: ["t"] },
+      { ...valid, tags: [["server", 42]] },
+      { ...valid, created_at: "not-a-number" },
+      { ...valid, created_at: 1.5 },
+      { ...valid, created_at: Number.MIN_SAFE_INTEGER - 1 },
+    ];
+    for (const method of ["GET", "HEAD"]) {
+      for (const value of malformedValues) {
+        const response = await app.request(blobUrl, {
+          method,
+          headers: {
+            Authorization: `Nostr ${encodeBase64Url(new TextEncoder().encode(JSON.stringify(value)))}`,
+          },
+        });
+        assertEquals(response.status, 400, `${method}: ${JSON.stringify(value)}`);
+        await response.body?.cancel();
+      }
+      const response = await app.request(blobUrl, { method });
+      assertEquals(response.status, 401, `${method} without credentials needs a get token`);
+      await response.body?.cancel();
+    }
   },
   ...testOpts,
 });
@@ -760,7 +796,7 @@ Deno.test({
       storage,
       ConfigSchema.parse({ publicDomain: "localhost", dashboard: { enabled: true, username: "admin", password: "secret" } }),
     );
-    const contentPath = `http://localhost/admin/blobs/${blobHash}/content`;
+    const contentPath = `http://localhost/admin/api/blobs/${blobHash}/content`;
 
     const anonymous = await adminApp.fetch(new Request(contentPath));
     assertEquals(anonymous.status, 401);

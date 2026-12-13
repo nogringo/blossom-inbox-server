@@ -400,7 +400,7 @@ Deno.test({
   async fn() {
     const blob = await makeBlob("repin");
     await assertStatus(upload(openApp, blob, aliceSk), 201);
-    await db.execute({ sql: "UPDATE owners SET pinned = 1000 WHERE blob = ? AND pubkey = ?", args: [blob.hash, alicePk] });
+    await db.execute({ sql: "UPDATE owners SET uploaded = 1000 WHERE blob = ? AND pubkey = ?", args: [blob.hash, alicePk] });
     await db.execute({ sql: "UPDATE accessed SET timestamp = 1000 WHERE blob = ?", args: [blob.hash] });
 
     const before = Math.floor(Date.now() / 1000);
@@ -475,7 +475,7 @@ Deno.test({
     const blob = await makeBlob("legacy");
     const uploadRes = await upload(openApp, blob, aliceSk);
     const { uploaded } = await uploadRes.json() as { uploaded: number };
-    await db.execute({ sql: "UPDATE owners SET pinned = NULL WHERE blob = ?", args: [blob.hash] });
+    await db.execute({ sql: "UPDATE owners SET uploaded = NULL WHERE blob = ?", args: [blob.hash] });
 
     const res = await getPin(openApp, blob.hash, aliceSk);
     assertEquals(await res.json(), { sha256: blob.hash, pinned: uploaded });

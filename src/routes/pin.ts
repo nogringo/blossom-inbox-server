@@ -18,9 +18,11 @@ import { getPinTargets, requireAuth, requireXTag } from "../middleware/auth.ts";
 import type { BlossomVariables } from "../middleware/auth.ts";
 import { errorResponse } from "../middleware/errors.ts";
 import type { Config } from "../config/schema.ts";
+import type { ServerRuntime } from "../runtime.ts";
 import { findRefusedPubkey } from "../prune/rules.ts";
 import { type Nip94Tag, nip94Tags } from "../utils/nip94.ts";
 import { getBaseUrl, getBlobUrl } from "../utils/url.ts";
+import { isAuthPubkeyBanned, rejectBannedPubkey } from "./moderation-guard.ts";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -38,6 +40,7 @@ interface BlobDescriptor {
 export function buildPinRouter(
   db: Client,
   config: Config,
+  runtime: ServerRuntime,
 ): Hono<{ Variables: BlossomVariables }> {
   const app = new Hono<{ Variables: BlossomVariables }>();
 
@@ -55,6 +58,9 @@ export function buildPinRouter(
     requireXTag(auth, sha256);
     const pinTargets = getPinTargets(auth);
     const pinners = pinTargets.length > 0 ? pinTargets : [auth.pubkey];
+    if (isAuthPubkeyBanned(ctx, runtime.moderation)) {
+      return rejectBannedPubkey(ctx);
+    }
 
     if (!(await isOwner(db, sha256, auth.pubkey))) {
       return errorResponse(ctx, 404, "Blob not found");
@@ -67,7 +73,7 @@ export function buildPinRouter(
     const refusedPubkey = findRefusedPubkey(
       blob.type,
       pinners,
-      config.storage.rules,
+      runtime.rules.current(),
       config.upload.requirePubkeyInRule,
     );
     if (refusedPubkey) {
