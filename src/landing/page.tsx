@@ -30,13 +30,10 @@ export const LandingPage: FC<{ db: IDbHandle; config: Config; rules: StorageRule
       {stats && <StatsBar stats={stats} />}
       <ServerInfo config={config} rules={rules} />
       <UploadIsland
-        requireAuth={config.upload.requireAuth}
         uploadEnabled={config.upload.enabled}
         mediaEnabled={config.media.enabled}
-        mediaRequireAuth={config.media.requireAuth}
         optimizeByDefault={config.media.enabled && config.media.optimizeByDefault}
         mirrorEnabled={config.mirror.enabled}
-        mirrorRequireAuth={config.mirror.requireAuth}
       />
     </Layout>
   );

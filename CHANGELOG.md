@@ -1,5 +1,13 @@
 # blossom-server
 
+## 8.0.0 - 2026-12-18
+
+### Major Changes
+
+- Always require a BUD-11 token on `PUT /upload`, `HEAD /upload`, `PUT /mirror`, `PUT /media`, `HEAD /media`, and `DELETE /<sha256>`, and remove the
+  `upload.requireAuth`, `mirror.requireAuth`, `media.requireAuth`, and `delete.requireAuth` options. A config that sets one of them to `false` is refused at
+  startup, since a blob stored without a token has no pubkey that can read it and a delete without one reveals whether a blob exists.
+
 ## 7.0.0 - 2026-12-13
 
 ### Major Changes

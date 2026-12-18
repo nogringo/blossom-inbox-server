@@ -18,8 +18,6 @@ dashboard:
   password: ${password}
 landing:
   enabled: false
-upload:
-  requireAuth: false
 `;
 
 const h = (n: number) => n.toString(16).padStart(64, "0");

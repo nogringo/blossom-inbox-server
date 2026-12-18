@@ -47,6 +47,7 @@ function makeUploadAuth(
     hash?: string; // x tag value — omit for open token
     expiration?: number;
     tTag?: string;
+    signer?: Uint8Array;
   } = {},
 ): NostrEvent {
   const now = Math.floor(Date.now() / 1000);
@@ -62,13 +63,22 @@ function makeUploadAuth(
       tags,
       content: "Upload blob",
     },
-    sk,
+    opts.signer ?? sk,
   );
 }
 
 /** Encode event as Base64url for the Authorization header. */
 function encodeAuth(event: NostrEvent): string {
   return `Nostr ${encodeBase64Url(new TextEncoder().encode(JSON.stringify(event)))}`;
+}
+
+/** Add an upload token scoped to the declared hash, or to the hash of a byte body. */
+async function signedInit(init: RequestInit = {}, signer?: Uint8Array): Promise<RequestInit> {
+  const headers = new Headers(init.headers);
+  const declared = headers.get("X-SHA-256") ?? "";
+  const hash = /^[0-9a-f]{64}$/.test(declared) ? declared : init.body instanceof Uint8Array ? await sha256Hex(init.body) : undefined;
+  headers.set("Authorization", encodeAuth(makeUploadAuth({ hash, signer })));
+  return { ...init, headers };
 }
 
 function findNip94Tag(
@@ -81,15 +91,10 @@ function findNip94Tag(
 // ---------------------------------------------------------------------------
 // Shared server setup
 //
-// We use two shared app instances:
-//   - appNoAuth: upload.requireAuth = false (for testing upload mechanics)
-//   - appWithAuth: upload.requireAuth = true (for testing auth enforcement)
-//
-// Both share the same pool singleton (initPool is called once).
+// One shared app instance and one pool singleton (initPool is called once).
 // ---------------------------------------------------------------------------
 
-let appNoAuth: Hono<{ Variables: BlossomVariables }>;
-let appWithAuth: Hono<{ Variables: BlossomVariables }>;
+let app: Hono<{ Variables: BlossomVariables }>;
 let tmpDir: string;
 let storageDir: string;
 let cleanup: () => Promise<void>;
@@ -113,17 +118,7 @@ Deno.test({
     // Args: workers, maxJobsPerWorker, throughputWindowMs, db, dbConfig
     const pool = initPool(1, 4, 500, db, dbConfig);
 
-    const configNoAuth = ConfigSchema.parse({
-      publicDomain: "localhost",
-      upload: { requireAuth: false, enabled: true },
-    });
-    const configWithAuth = ConfigSchema.parse({
-      publicDomain: "localhost",
-      upload: { requireAuth: true, enabled: true },
-    });
-
-    appNoAuth = await buildApp(db, storage, configNoAuth);
-    appWithAuth = await buildApp(db, storage, configWithAuth);
+    app = await buildApp(db, storage, ConfigSchema.parse({ publicDomain: "localhost" }));
 
     cleanup = async () => {
       pool.shutdown();
@@ -135,27 +130,23 @@ Deno.test({
   sanitizeResources: false,
 });
 
-/** Convenience wrapper: send a request to the no-auth app. */
-function fetchNoAuth(path: string, init?: RequestInit): Promise<Response> {
-  return Promise.resolve(
-    appNoAuth.fetch(new Request(`http://localhost${path}`, init)),
-  );
+/** Send a request with an upload token added by signedInit. */
+async function fetchSigned(path: string, init?: RequestInit, signer?: Uint8Array): Promise<Response> {
+  return app.fetch(new Request(`http://localhost${path}`, await signedInit(init, signer)));
 }
 
-function fetchNoAuthAtOrigin(
+async function fetchSignedAtOrigin(
   origin: string,
   path: string,
   init?: RequestInit,
 ): Promise<Response> {
-  return Promise.resolve(
-    appNoAuth.fetch(new Request(`${origin}${path}`, init)),
-  );
+  return app.fetch(new Request(`${origin}${path}`, await signedInit(init)));
 }
 
-/** Convenience wrapper: send a request to the auth-required app. */
-function fetchWithAuth(path: string, init?: RequestInit): Promise<Response> {
+/** Send a request as given, with whatever Authorization the test set. */
+function fetchApp(path: string, init?: RequestInit): Promise<Response> {
   return Promise.resolve(
-    appWithAuth.fetch(new Request(`http://localhost${path}`, init)),
+    app.fetch(new Request(`http://localhost${path}`, init)),
   );
 }
 
@@ -187,7 +178,7 @@ const testOpts = { sanitizeOps: false, sanitizeResources: false } as const;
 Deno.test({
   name: "PUT /upload: missing Content-Length returns 411",
   async fn() {
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       body: new Uint8Array([1, 2, 3]),
     });
@@ -207,19 +198,22 @@ Deno.test({
     const smallConfig = ConfigSchema.parse({
       publicDomain: "localhost",
       storage: { rules: [] },
-      upload: { requireAuth: false, enabled: true, maxSize: 100 },
+      upload: { enabled: true, maxSize: 100 },
     });
     const smallApp = await buildApp(smallDb, smallStorage, smallConfig);
 
     const res = await smallApp.fetch(
-      new Request("http://localhost/upload", {
-        method: "PUT",
-        headers: {
-          "Content-Length": String(1024), // 1 KB > 100 bytes
-          "Content-Type": "application/octet-stream",
-        },
-        body: new Uint8Array(0),
-      }),
+      new Request(
+        "http://localhost/upload",
+        await signedInit({
+          method: "PUT",
+          headers: {
+            "Content-Length": String(1024), // 1 KB > 100 bytes
+            "Content-Type": "application/octet-stream",
+          },
+          body: new Uint8Array(0),
+        }),
+      ),
     );
     assertEquals(res.status, 413);
     await res.body?.cancel();
@@ -237,33 +231,39 @@ Deno.test({
     const smallConfig = ConfigSchema.parse({
       publicDomain: "localhost",
       storage: { rules: [{ type: "*", expiration: "1 month" }] },
-      upload: { requireAuth: false, enabled: true, maxSize: 100 },
+      upload: { enabled: true, maxSize: 100 },
     });
     const smallApp = await buildApp(smallDb, smallStorage, smallConfig);
 
     try {
       const oversized = await smallApp.fetch(
-        new Request("http://localhost/upload", {
-          method: "PUT",
-          headers: {
-            "Content-Length": "100",
-            "Content-Type": "application/octet-stream",
-          },
-          body: new Uint8Array(101),
-        }),
+        new Request(
+          "http://localhost/upload",
+          await signedInit({
+            method: "PUT",
+            headers: {
+              "Content-Length": "100",
+              "Content-Type": "application/octet-stream",
+            },
+            body: new Uint8Array(101),
+          }),
+        ),
       );
       assertEquals(oversized.status, 413);
       await oversized.body?.cancel();
 
       const atLimit = await smallApp.fetch(
-        new Request("http://localhost/upload", {
-          method: "PUT",
-          headers: {
-            "Content-Length": "100",
-            "Content-Type": "application/octet-stream",
-          },
-          body: new Uint8Array(100),
-        }),
+        new Request(
+          "http://localhost/upload",
+          await signedInit({
+            method: "PUT",
+            headers: {
+              "Content-Length": "100",
+              "Content-Type": "application/octet-stream",
+            },
+            body: new Uint8Array(100),
+          }),
+        ),
       );
       assertEquals(atLimit.status, 201);
       await atLimit.body?.cancel();
@@ -291,7 +291,7 @@ Deno.test({
     const restrictedConfig = ConfigSchema.parse({
       publicDomain: "localhost",
       storage: { rules: [{ type: "image/*", expiration: "1 month" }] },
-      upload: { requireAuth: false, enabled: true },
+      upload: { enabled: true },
     });
     // Note: getPool() singleton is reused here — same pool, different config
     const restrictedApp = await buildApp(
@@ -302,14 +302,17 @@ Deno.test({
 
     const body = new Uint8Array([1, 2, 3]);
     const res = await restrictedApp.fetch(
-      new Request("http://localhost/upload", {
-        method: "PUT",
-        headers: {
-          "Content-Length": String(body.byteLength),
-          "Content-Type": "application/octet-stream", // not image/* → 415
-        },
-        body,
-      }),
+      new Request(
+        "http://localhost/upload",
+        await signedInit({
+          method: "PUT",
+          headers: {
+            "Content-Length": String(body.byteLength),
+            "Content-Type": "application/octet-stream", // not image/* → 415
+          },
+          body,
+        }),
+      ),
     );
     assertEquals(res.status, 415);
     await res.body?.cancel();
@@ -323,10 +326,10 @@ Deno.test({
 // ---------------------------------------------------------------------------
 
 Deno.test({
-  name: "PUT /upload: no auth when required returns 401",
+  name: "PUT /upload: no auth returns 401",
   async fn() {
     const body = new Uint8Array([1, 2, 3]);
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -358,7 +361,7 @@ Deno.test({
       },
     });
 
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": "3",
@@ -395,7 +398,7 @@ Deno.test({
       },
     });
 
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": "3",
@@ -417,7 +420,7 @@ Deno.test({
   name: "PUT /upload: raw body still reaches malformed auth parsing",
   async fn() {
     const body = new Uint8Array([1, 2, 3]);
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -438,7 +441,7 @@ Deno.test({
   async fn() {
     const body = new Uint8Array([1, 2, 3]);
     const auth = makeUploadAuth({ tTag: "delete" });
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -463,7 +466,7 @@ Deno.test({
     const body = new TextEncoder().encode("hello blossom");
     const expectedHash = await sha256Hex(body);
 
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -498,7 +501,7 @@ Deno.test({
     const body = new TextEncoder().encode("hello over https");
     const expectedHash = await sha256Hex(body);
 
-    const res = await fetchNoAuthAtOrigin("https://localhost", "/upload", {
+    const res = await fetchSignedAtOrigin("https://localhost", "/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -540,7 +543,7 @@ Deno.test({
       },
     });
 
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(bytes.byteLength),
@@ -567,7 +570,7 @@ Deno.test({
     const stagingDir = join(storageDir, ".tmp");
     const entriesBefore = (await Array.fromAsync(Deno.readDir(stagingDir))).map((entry) => entry.name).sort();
 
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -582,7 +585,7 @@ Deno.test({
     const entriesAfter = (await Array.fromAsync(Deno.readDir(stagingDir))).map((entry) => entry.name).sort();
     assertEquals(entriesAfter, entriesBefore);
 
-    const blob = await fetchWithAuth(`/${hash}`, { headers: { Authorization: encodeAuth(makeUploadAuth({ tTag: "get" })) } });
+    const blob = await fetchApp(`/${hash}`, { headers: { Authorization: encodeAuth(makeUploadAuth({ tTag: "get" })) } });
     assertEquals(blob.status, 404);
     await blob.body?.cancel();
   },
@@ -604,7 +607,7 @@ Deno.test({
     await failingStorage.setup();
     const failingConfig = ConfigSchema.parse({
       publicDomain: "localhost",
-      upload: { requireAuth: true, enabled: true },
+      upload: { enabled: true },
     });
     const failingApp = await buildApp(failingDb, failingStorage, failingConfig);
     const body = new TextEncoder().encode("cleanup failure upload");
@@ -638,7 +641,7 @@ Deno.test({
     const expiration = Math.floor(Date.now() / 1000) + 31 * 24 * 60 * 60;
     const auth = makeUploadAuth({ hash, expiration });
 
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -665,7 +668,7 @@ Deno.test({
     const body = new TextEncoder().encode("verifiable content");
     const hash = await sha256Hex(body);
 
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -688,7 +691,7 @@ Deno.test({
     const body = new TextEncoder().encode("real content");
     const wrongHash = "a".repeat(64);
 
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -713,7 +716,7 @@ Deno.test({
     const body = new TextEncoder().encode("conflict test content");
     const wrongHash = "c".repeat(64);
 
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -734,7 +737,7 @@ Deno.test({
   name: "PUT /upload: invalid X-SHA-256 format returns 400",
   async fn() {
     const body = new TextEncoder().encode("content");
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -755,7 +758,7 @@ Deno.test({
     const body = new TextEncoder().encode("no declared hash");
     const expectedHash = await sha256Hex(body);
 
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -787,7 +790,7 @@ Deno.test({
     const hash = await sha256Hex(body);
     const auth = makeUploadAuth({ hash });
 
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -812,7 +815,7 @@ Deno.test({
     // Token scoped to wrongHash, but we're declaring actualHash
     const auth = makeUploadAuth({ hash: wrongHash });
 
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -839,7 +842,7 @@ Deno.test({
     const hash = await sha256Hex(body);
 
     const doUpload = async () => {
-      const res = await fetchWithAuth("/upload", {
+      const res = await fetchApp("/upload", {
         method: "PUT",
         headers: {
           "Content-Length": String(body.byteLength),
@@ -874,7 +877,7 @@ Deno.test({
     const hash = await sha256Hex(body);
 
     // Seed the blob so the next upload by the same pinner takes the dedup path.
-    const seed = await fetchWithAuth("/upload", {
+    const seed = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -906,7 +909,7 @@ Deno.test({
       },
     });
 
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -985,7 +988,7 @@ Deno.test({
     await listStorage.setup();
     const listConfig = ConfigSchema.parse({
       publicDomain: "cdn.example.com",
-      upload: { requireAuth: true, enabled: true },
+      upload: { enabled: true },
       list: { enabled: true },
     });
     const listApp = await buildApp(listDb, listStorage, listConfig);
@@ -1044,7 +1047,7 @@ Deno.test({
 Deno.test({
   name: "HEAD /upload: missing X-Content-Length returns 411",
   async fn() {
-    const res = await fetchNoAuth("/upload", { method: "HEAD" });
+    const res = await fetchSigned("/upload", { method: "HEAD" });
     assertEquals(res.status, 411);
   },
   ...testOpts,
@@ -1054,7 +1057,7 @@ Deno.test({
   name: "HEAD /upload: malformed X-Content-Length returns 400",
   async fn() {
     for (const length of ["100junk", "1.5", "1e12", "-1", "+1", "9007199254740992"]) {
-      const res = await fetchNoAuth("/upload", {
+      const res = await fetchSigned("/upload", {
         method: "HEAD",
         headers: { "X-Content-Length": length },
       });
@@ -1078,15 +1081,18 @@ Deno.test({
     const smallConfig = ConfigSchema.parse({
       publicDomain: "localhost",
       storage: { rules: [] },
-      upload: { requireAuth: false, enabled: true, maxSize: 100 },
+      upload: { enabled: true, maxSize: 100 },
     });
     const smallApp = await buildApp(smallDb, smallStorage, smallConfig);
 
     const res = await smallApp.fetch(
-      new Request("http://localhost/upload", {
-        method: "HEAD",
-        headers: { "X-Content-Length": String(1024) }, // 1 KB > 100 bytes
-      }),
+      new Request(
+        "http://localhost/upload",
+        await signedInit({
+          method: "HEAD",
+          headers: { "X-Content-Length": String(1024) }, // 1 KB > 100 bytes
+        }),
+      ),
     );
     assertEquals(res.status, 413);
     smallDb.close();
@@ -1095,9 +1101,9 @@ Deno.test({
 });
 
 Deno.test({
-  name: "HEAD /upload: no auth when required returns 401",
+  name: "HEAD /upload: no auth returns 401",
   async fn() {
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "HEAD",
       headers: { "X-Content-Length": "100" },
     });
@@ -1111,7 +1117,7 @@ Deno.test({
   async fn() {
     const hash = "a".repeat(64);
     const auth = makeUploadAuth({});
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "HEAD",
       headers: {
         "X-Content-Length": "100",
@@ -1129,7 +1135,7 @@ Deno.test({
   async fn() {
     const hash = "a".repeat(64);
     const auth = makeUploadAuth({ hash: "b".repeat(64) });
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "HEAD",
       headers: {
         "X-Content-Length": "100",
@@ -1147,7 +1153,7 @@ Deno.test({
   async fn() {
     const hash = "a".repeat(64);
     const auth = makeUploadAuth({ hash });
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "HEAD",
       headers: {
         "X-Content-Length": "100",
@@ -1164,7 +1170,7 @@ Deno.test({
   name: "HEAD /upload: authenticated headerless preflight remains compatible",
   async fn() {
     const auth = makeUploadAuth({});
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "HEAD",
       headers: {
         "X-Content-Length": "100",
@@ -1185,7 +1191,7 @@ for (
   Deno.test({
     name: `HEAD /upload: rejects envelope X-Content-Type ${contentType}`,
     async fn() {
-      const res = await fetchWithAuth("/upload", {
+      const res = await fetchApp("/upload", {
         method: "HEAD",
         headers: {
           "X-Content-Length": "3",
@@ -1204,7 +1210,7 @@ for (
 Deno.test({
   name: "HEAD /upload: ignores Content-Type when X-Content-Type is absent",
   async fn() {
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "HEAD",
       headers: {
         "X-Content-Length": "3",
@@ -1220,7 +1226,7 @@ Deno.test({
 Deno.test({
   name: "HEAD /upload: valid preflight returns 200 OK",
   async fn() {
-    const res = await fetchNoAuth("/upload", {
+    const res = await fetchSigned("/upload", {
       method: "HEAD",
       headers: {
         "X-Content-Length": "100",
@@ -1239,7 +1245,7 @@ Deno.test({
     const body = new TextEncoder().encode("preflight dedup test xyz");
     const hash = await sha256Hex(body);
 
-    const uploadRes = await fetchWithAuth("/upload", {
+    const uploadRes = await fetchApp("/upload", {
       method: "PUT",
       headers: {
         "Content-Length": String(body.byteLength),
@@ -1257,7 +1263,7 @@ Deno.test({
       "X-Content-Type": "application/octet-stream",
       "X-SHA-256": hash,
     };
-    const res = await fetchWithAuth("/upload", {
+    const res = await fetchApp("/upload", {
       method: "HEAD",
       headers: { ...preflightHeaders, Authorization: encodeAuth(makeUploadAuth({ hash })) },
     });
@@ -1266,7 +1272,7 @@ Deno.test({
     assertMatch(reason, /[Dd]edup|already exists/);
 
     // Anyone else must not learn that the blob is stored
-    const stranger = await fetchNoAuth("/upload", { method: "HEAD", headers: preflightHeaders });
+    const stranger = await fetchSigned("/upload", { method: "HEAD", headers: preflightHeaders }, generateSecretKey());
     assertEquals(stranger.status, 200);
     assertEquals(stranger.headers.get("X-Reason"), null);
   },

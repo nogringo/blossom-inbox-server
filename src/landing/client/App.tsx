@@ -5,19 +5,13 @@ import { MirrorForm } from "./MirrorForm.tsx";
 import { IdentityBar } from "./IdentityBar.tsx";
 
 export function App({
-  requireAuth,
   mediaEnabled,
-  mediaRequireAuth,
   optimizeByDefault,
   mirrorEnabled,
-  mirrorRequireAuth,
 }: {
-  requireAuth: boolean;
   mediaEnabled: boolean;
-  mediaRequireAuth: boolean;
   optimizeByDefault: boolean;
   mirrorEnabled: boolean;
-  mirrorRequireAuth: boolean;
 }) {
   const [activeTab, setActiveTab] = useState<Tab>("upload");
   // Each tab reports whether it has active items so we can hide server-info
@@ -66,19 +60,14 @@ export function App({
       {/* Tab panels */}
       <div hidden={activeTab !== "upload"}>
         <UploadForm
-          requireAuth={requireAuth}
           mediaEnabled={mediaEnabled}
-          mediaRequireAuth={mediaRequireAuth}
           optimizeByDefault={optimizeByDefault}
           onQueueChange={setUploadHasItems}
         />
       </div>
       {mirrorEnabled && (
         <div hidden={activeTab !== "mirror"}>
-          <MirrorForm
-            requireAuth={mirrorRequireAuth}
-            onQueueChange={setMirrorHasItems}
-          />
+          <MirrorForm onQueueChange={setMirrorHasItems} />
         </div>
       )}
     </div>

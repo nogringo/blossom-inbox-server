@@ -191,10 +191,7 @@ const server = Deno.serve(
         "  BUD-09: PUT /report             " +
           (config.report.enabled ? "ready" : "disabled"),
       );
-      console.log(
-        "  BUD-11: Auth                    " +
-          (config.upload.requireAuth ? "required" : "optional"),
-      );
+      console.log("  BUD-11: Auth                    required");
       console.log(
         "  Landing: GET /                  " +
           (config.landing.enabled ? "ready" : "disabled"),

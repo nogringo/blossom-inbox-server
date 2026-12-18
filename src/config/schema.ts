@@ -104,6 +104,15 @@ const StorageSchema = z.object({
     .describe("NIP-05 domain allowlist refresh settings. Only used by rules that set nip05Domains."),
 });
 
+const removedRequireAuth = (endpoint: string) =>
+  z
+    .boolean()
+    .optional()
+    .refine((value) => value !== false, {
+      message: `Not supported: ${endpoint} always requires a BUD-11 token. Remove this option or set it to true`,
+    })
+    .describe(`Removed. ${endpoint} always requires a valid BUD-11 Nostr auth event. Only true is accepted, so older configs keep loading.`);
+
 const UploadSchema = z.object({
   enabled: z
     .boolean()
@@ -111,12 +120,7 @@ const UploadSchema = z.object({
     .describe(
       "Enable the PUT /upload (BUD-02) and PUT /pin endpoints. Set to false to make the server read-only.",
     ),
-  requireAuth: z
-    .boolean()
-    .default(true)
-    .describe(
-      "Require a valid BUD-11 Nostr auth event for uploads. When false, anonymous uploads are accepted.",
-    ),
+  requireAuth: removedRequireAuth("PUT /upload"),
   maxSize: z
     .number()
     .int()
@@ -360,9 +364,7 @@ const MediaSchema = z.object({
     .describe(
       "Enable the PUT /media endpoint (BUD-05). Clients upload an image or video; the server optimises it, stores the result, and returns the optimised blob's hash and URL. Requires ffmpeg on the host for video.",
     ),
-  requireAuth: z.boolean().default(true).describe(
-    "Require a valid BUD-11 Nostr auth event for media uploads.",
-  ),
+  requireAuth: removedRequireAuth("PUT /media"),
   requirePubkeyInRule: z
     .boolean()
     .default(true)
@@ -402,9 +404,7 @@ const MirrorSchema = z
       .describe(
         "Enable the PUT /mirror endpoint (BUD-04). Allows clients to request the server fetch and store a blob from a remote URL.",
       ),
-    requireAuth: z.boolean().default(true).describe(
-      "Require a valid BUD-11 Nostr auth event for mirror requests.",
-    ),
+    requireAuth: removedRequireAuth("PUT /mirror"),
     /**
      * @deprecated Use connectTimeout instead. Kept for backwards compatibility
      * — if present and connectTimeout is absent, its value seeds connectTimeout.
@@ -440,12 +440,7 @@ const MirrorSchema = z
   });
 
 const DeleteSchema = z.object({
-  requireAuth: z
-    .boolean()
-    .default(true)
-    .describe(
-      "Require a valid BUD-11 Nostr auth event to delete blobs. When false, any client may delete any blob.",
-    ),
+  requireAuth: removedRequireAuth("DELETE /<sha256>"),
 });
 
 const ListSchema = z.object({

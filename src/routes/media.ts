@@ -239,15 +239,14 @@ export function buildMediaRouter(
       );
     }
 
-    if (config.media.requireAuth) {
-      try {
-        requireAuth(ctx, "media");
-      } catch (err) {
-        if (err instanceof HTTPException) {
-          return errorResponse(ctx, err.status as 401 | 403, err.message);
-        }
-        throw err;
+    let auth: ReturnType<typeof requireAuth>;
+    try {
+      auth = requireAuth(ctx, "media");
+    } catch (err) {
+      if (err instanceof HTTPException) {
+        return errorResponse(ctx, err.status as 401 | 403, err.message);
       }
+      throw err;
     }
 
     if (isAuthPubkeyBanned(ctx, runtime.moderation)) {
@@ -289,7 +288,7 @@ export function buildMediaRouter(
     if (xContentType) {
       const mimeType = xContentType.split(";")[0].trim();
       const mimeRule = getFileRule(
-        { mimeType, pubkey: ctx.get("auth")?.pubkey },
+        { mimeType, pubkey: auth.pubkey },
         runtime.rules.current(),
         config.media.requirePubkeyInRule,
       );
@@ -331,25 +330,21 @@ export function buildMediaRouter(
         );
       }
 
-      let auth: ReturnType<typeof requireAuth> | undefined;
-      if (config.media.requireAuth) {
-        try {
-          auth = requireAuth(ctx, "media");
-        } catch (err) {
-          const msg = err instanceof HTTPException ? err.message : String(err);
-          debug(debugPrefix, `rejected: auth failed — ${msg}`);
-          if (err instanceof HTTPException) {
-            return errorResponse(ctx, err.status as 401 | 403, err.message);
-          }
-          throw err;
+      let auth: ReturnType<typeof requireAuth>;
+      try {
+        auth = requireAuth(ctx, "media");
+      } catch (err) {
+        const msg = err instanceof HTTPException ? err.message : String(err);
+        debug(debugPrefix, `rejected: auth failed — ${msg}`);
+        if (err instanceof HTTPException) {
+          return errorResponse(ctx, err.status as 401 | 403, err.message);
         }
-      } else {
-        auth = ctx.get("auth");
+        throw err;
       }
 
       debug(
         debugPrefix,
-        `PUT /media — pubkey=${auth?.pubkey?.slice(0, 8) ?? "anon"}`,
+        `PUT /media — pubkey=${auth.pubkey.slice(0, 8)}`,
       );
 
       if (isAuthPubkeyBanned(ctx, runtime.moderation)) {
@@ -391,7 +386,7 @@ export function buildMediaRouter(
         "application/octet-stream";
       const mimeType = contentType.split(";")[0].trim();
       const mimeRule = getFileRule(
-        { mimeType, pubkey: auth?.pubkey },
+        { mimeType, pubkey: auth.pubkey },
         runtime.rules.current(),
         config.media.requirePubkeyInRule,
       );
@@ -509,31 +504,29 @@ export function buildMediaRouter(
         return errorResponse(ctx, 400, msg);
       }
 
-      if (auth) {
-        const xTags = auth.tags.filter((t) => t[0] === "x");
-        if (xTags.length === 0) {
-          await Deno.remove(tmpPath).catch(() => {});
-          tmpPath = null;
-          debug(debugPrefix, "rejected: no x tags in auth event");
-          return errorResponse(
-            ctx,
-            403,
-            "Auth event is missing required x tag for PUT /media",
-          );
-        }
-        if (!xTags.some((t) => t[1] === originalHash)) {
-          await Deno.remove(tmpPath).catch(() => {});
-          tmpPath = null;
-          debug(
-            debugPrefix,
-            `rejected: x-tag mismatch — ${originalHash.slice(0, 8)}`,
-          );
-          return errorResponse(
-            ctx,
-            403,
-            `Auth token does not authorize uploading blob ${originalHash}`,
-          );
-        }
+      const xTags = auth.tags.filter((t) => t[0] === "x");
+      if (xTags.length === 0) {
+        await Deno.remove(tmpPath).catch(() => {});
+        tmpPath = null;
+        debug(debugPrefix, "rejected: no x tags in auth event");
+        return errorResponse(
+          ctx,
+          403,
+          "Auth event is missing required x tag for PUT /media",
+        );
+      }
+      if (!xTags.some((t) => t[1] === originalHash)) {
+        await Deno.remove(tmpPath).catch(() => {});
+        tmpPath = null;
+        debug(
+          debugPrefix,
+          `rejected: x-tag mismatch — ${originalHash.slice(0, 8)}`,
+        );
+        return errorResponse(
+          ctx,
+          403,
+          `Auth token does not authorize uploading blob ${originalHash}`,
+        );
       }
 
       // Moderation: the input hash.
@@ -546,7 +539,7 @@ export function buildMediaRouter(
       // Anyone else optimizes and stores it like a new one and gets the same
       // response, so this does not reveal whether it already exists.
       const existingOptimizedHash = await getMediaDerivative(db, originalHash);
-      if (existingOptimizedHash && auth && (await isOwner(db, existingOptimizedHash, auth.pubkey))) {
+      if (existingOptimizedHash && (await isOwner(db, existingOptimizedHash, auth.pubkey))) {
         debug(
           debugPrefix,
           `dedup hit (derivative) — optimizedHash=${existingOptimizedHash.slice(0, 8)}`,
@@ -555,9 +548,7 @@ export function buildMediaRouter(
         if (existing) {
           await Deno.remove(tmpPath).catch(() => {});
           tmpPath = null;
-          if (auth) {
-            await pinBlob(db, existingOptimizedHash, [auth.pubkey], Math.floor(Date.now() / 1000));
-          }
+          await pinBlob(db, existingOptimizedHash, [auth.pubkey], Math.floor(Date.now() / 1000));
           const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
           const url = getBlobUrl(existing.sha256, existing.type, baseUrl);
           const type = existing.type ?? "application/octet-stream";
@@ -644,7 +635,7 @@ export function buildMediaRouter(
         return errorResponse(ctx, 403, BLOB_BLOCKED_REASON);
       }
 
-      if (auth && (await isOwner(db, optimizedHash, auth.pubkey))) {
+      if (await isOwner(db, optimizedHash, auth.pubkey)) {
         debug(
           debugPrefix,
           `dedup hit (optimized blob) — ${optimizedHash.slice(0, 8)}`,
@@ -653,9 +644,7 @@ export function buildMediaRouter(
         if (existing) {
           // Record the original→optimized mapping even on dedup
           await insertMediaDerivative(db, originalHash, optimizedHash);
-          if (auth) {
-            await pinBlob(db, optimizedHash, [auth.pubkey], Math.floor(Date.now() / 1000));
-          }
+          await pinBlob(db, optimizedHash, [auth.pubkey], Math.floor(Date.now() / 1000));
           const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
           let thumbnailTag = await getThumbnailTag(
             db,
@@ -741,7 +730,7 @@ export function buildMediaRouter(
         uploaded: now,
         nip94: optionalNip94Tags({ dim, originalSha256: originalHash }),
       };
-      await insertBlob(db, blobRecord, [auth?.pubkey ?? "anonymous"]);
+      await insertBlob(db, blobRecord, [auth.pubkey]);
       await insertMediaDerivative(db, originalHash, optimizedHash);
 
       const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);

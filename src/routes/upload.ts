@@ -72,18 +72,16 @@ export function buildUploadRouter(
       return errorResponse(ctx, 403, "Uploads are disabled on this server");
     }
 
-    let auth: ReturnType<typeof requireAuth> | undefined;
-    let pinTargets: string[] = [];
-    if (config.upload.requireAuth) {
-      try {
-        auth = requireAuth(ctx, "upload");
-        pinTargets = getPinTargets(auth);
-      } catch (err) {
-        if (err instanceof HTTPException) {
-          return errorResponse(ctx, err.status as 400 | 401 | 403, err.message);
-        }
-        throw err;
+    let auth: ReturnType<typeof requireAuth>;
+    let pinTargets: string[];
+    try {
+      auth = requireAuth(ctx, "upload");
+      pinTargets = getPinTargets(auth);
+    } catch (err) {
+      if (err instanceof HTTPException) {
+        return errorResponse(ctx, err.status as 400 | 401 | 403, err.message);
       }
+      throw err;
     }
 
     if (isAuthPubkeyBanned(ctx, runtime.moderation)) {
@@ -97,7 +95,7 @@ export function buildUploadRouter(
     if (xSha256 && (await runtime.moderation.isHashBanned(xSha256))) {
       return rejectBlockedBlob(ctx);
     }
-    if (auth && xSha256) {
+    if (xSha256) {
       try {
         requireXTag(auth, xSha256);
       } catch (err) {
@@ -131,9 +129,8 @@ export function buildUploadRouter(
       );
     }
 
-    const preflightPubkey = ctx.get("auth")?.pubkey;
     const rule = getFileRule(
-      { mimeType: xContentType, pubkey: preflightPubkey },
+      { mimeType: xContentType, pubkey: auth.pubkey },
       runtime.rules.current(),
       config.upload.requirePubkeyInRule,
     );
@@ -170,7 +167,7 @@ export function buildUploadRouter(
     }
 
     // Only a pubkey that already pins the blob learns it can skip the upload, so this does not reveal whether it exists
-    if (xSha256 && auth && (await isOwner(db, xSha256, auth.pubkey))) {
+    if (xSha256 && (await isOwner(db, xSha256, auth.pubkey))) {
       return ctx.body(null, 200, { "X-Reason": "Blob already exists (dedup)" });
     }
 
@@ -186,26 +183,24 @@ export function buildUploadRouter(
       return errorResponse(ctx, 403, "Uploads are disabled on this server");
     }
 
-    let auth: ReturnType<typeof requireAuth> | undefined;
-    let pinTargets: string[] = [];
-    if (config.upload.requireAuth) {
-      try {
-        auth = requireAuth(ctx, "upload");
-        pinTargets = getPinTargets(auth);
-      } catch (err) {
-        const msg = err instanceof HTTPException ? err.message : String(err);
-        debug(debugPrefix, `rejected: auth failed — ${msg}`);
-        if (err instanceof HTTPException) {
-          return errorResponse(ctx, err.status as 400 | 401 | 403, err.message);
-        }
-        throw err;
+    let auth: ReturnType<typeof requireAuth>;
+    let pinTargets: string[];
+    try {
+      auth = requireAuth(ctx, "upload");
+      pinTargets = getPinTargets(auth);
+    } catch (err) {
+      const msg = err instanceof HTTPException ? err.message : String(err);
+      debug(debugPrefix, `rejected: auth failed — ${msg}`);
+      if (err instanceof HTTPException) {
+        return errorResponse(ctx, err.status as 400 | 401 | 403, err.message);
       }
+      throw err;
     }
-    const pinners = pinTargets.length > 0 ? pinTargets : [auth?.pubkey ?? "anonymous"];
+    const pinners = pinTargets.length > 0 ? pinTargets : [auth.pubkey];
 
     debug(
       debugPrefix,
-      `PUT /upload — pubkey=${auth?.pubkey?.slice(0, 8) ?? "anon"}`,
+      `PUT /upload — pubkey=${auth.pubkey.slice(0, 8)}`,
     );
 
     if (isAuthPubkeyBanned(ctx, runtime.moderation)) {
@@ -248,7 +243,7 @@ export function buildUploadRouter(
     const mimeType = contentType.split(";")[0].trim();
 
     const mimeRule = getFileRule(
-      { mimeType, pubkey: auth?.pubkey },
+      { mimeType, pubkey: auth.pubkey },
       runtime.rules.current(),
       config.upload.requirePubkeyInRule,
     );
@@ -306,7 +301,7 @@ export function buildUploadRouter(
     // BUD-11: if the client provided X-SHA-256, validate its required x scope
     // upfront. If X-SHA-256 is absent, defer the x-tag check until after the
     // worker resolves the actual hash (step 9).
-    if (auth && xSha256) {
+    if (xSha256) {
       try {
         requireXTag(auth, xSha256);
       } catch (err) {
@@ -324,7 +319,7 @@ export function buildUploadRouter(
     const ext = mimeToExt(mimeType);
 
     // Anyone else goes through the full upload and gets the same response as for a new blob
-    if (xSha256 && auth && (await isOwner(db, xSha256, auth.pubkey))) {
+    if (xSha256 && (await isOwner(db, xSha256, auth.pubkey))) {
       const existing = await getBlob(db, xSha256);
       if (existing) {
         // Drain rather than cancel while the body remains within maxSize so a
@@ -345,9 +340,7 @@ export function buildUploadRouter(
           debugPrefix,
           `dedup hit — returning existing blob ${xSha256.slice(0, 8)}`,
         );
-        if (auth) {
-          await pinBlob(db, existing.sha256, pinners, Math.floor(Date.now() / 1000));
-        }
+        await pinBlob(db, existing.sha256, pinners, Math.floor(Date.now() / 1000));
         const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
         const url = getBlobUrl(existing.sha256, existing.type, baseUrl);
         const type = existing.type ?? "application/octet-stream";
@@ -452,7 +445,7 @@ export function buildUploadRouter(
       return errorResponse(ctx, 400, msg);
     }
 
-    if (auth && !xSha256) {
+    if (!xSha256) {
       try {
         requireXTag(auth, hash);
       } catch (err) {

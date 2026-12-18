@@ -62,6 +62,13 @@ Deno.test("ConfigSchema: S3 publicURL is refused because blob reads are private"
   );
 });
 
+Deno.test("ConfigSchema: requireAuth false is refused because every write needs a token", () => {
+  for (const section of ["upload", "mirror", "media", "delete"]) {
+    assertEquals(ConfigSchema.safeParse({ [section]: { requireAuth: true } }).success, true, section);
+    assertEquals(ConfigSchema.safeParse({ [section]: { requireAuth: false } }).success, false, section);
+  }
+});
+
 Deno.test("loadConfig: legacy media config inherits upload pubkey setting", async () => {
   const dir = await Deno.makeTempDir();
   const configPath = join(dir, "config.yml");

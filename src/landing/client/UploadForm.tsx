@@ -26,15 +26,11 @@ function retryDelay(attempt: number, retryAfter?: number): number {
 }
 
 export function UploadForm({
-  requireAuth,
   mediaEnabled,
-  mediaRequireAuth,
   optimizeByDefault,
   onQueueChange,
 }: {
-  requireAuth: boolean;
   mediaEnabled: boolean;
-  mediaRequireAuth: boolean;
   optimizeByDefault: boolean;
   onQueueChange: (hasItems: boolean) => void;
 }) {
@@ -134,7 +130,7 @@ export function UploadForm({
     async (
       uf: UploadFile,
       sha256: string,
-      authHeader: string | undefined,
+      authHeader: string,
     ): Promise<boolean> => {
       const endpoint = uf.optimize ? "/media" : "/upload";
       patchFile(uf.id, { status: "checking" });
@@ -185,7 +181,7 @@ export function UploadForm({
 
   /** Upload a single file with auto-retry for 429/503. */
   const uploadOne = useCallback(
-    async (uf: UploadFile, getAuth?: () => Promise<string>) => {
+    async (uf: UploadFile, getAuth: () => Promise<string>) => {
       const endpoint = uf.optimize ? "/media" : "/upload";
       const headers: Record<string, string> = {
         "Content-Type": uf.file.type || "application/octet-stream",
@@ -193,7 +189,7 @@ export function UploadForm({
 
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
-          if (getAuth) headers["Authorization"] = await getAuth();
+          headers["Authorization"] = await getAuth();
           patchFile(uf.id, {
             status: attempt > 0 ? "retrying" : "uploading",
             progress: 0,
@@ -254,12 +250,12 @@ export function UploadForm({
       });
     const enqueue = (
       { file, hash }: Prepared,
-      getAuth?: () => Promise<string>,
+      getAuth: () => Promise<string>,
     ) => {
       jobs.push((async () => {
         try {
           const proceed = await preflight(async () =>
-            checkOne(file, hash, await getAuth?.())
+            checkOne(file, hash, await getAuth())
           );
           if (proceed) {
             patchFile(file.id, { status: "queued" });
@@ -299,10 +295,6 @@ export function UploadForm({
           continue;
         }
         const item = { file, hash };
-        if (!(file.optimize ? mediaRequireAuth : requireAuth)) {
-          enqueue(item);
-          continue;
-        }
         const verb = file.optimize ? "media" : "upload";
         batches[verb].push(item);
         patchFile(file.id, { status: "signing" });
@@ -319,8 +311,6 @@ export function UploadForm({
       setIsRunning(false);
     }
   }, [
-    requireAuth,
-    mediaRequireAuth,
     concurrency,
     patchFile,
     uploadOne,

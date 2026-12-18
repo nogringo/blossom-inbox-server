@@ -20,10 +20,6 @@ export function SettingsPage() {
     ["Active storage rules", String(settings.storageRuleCount)],
     ["Uploads", settings.uploadEnabled ? "enabled" : "disabled"],
     ["Maximum upload size", formatBytes(settings.uploadMaxSize)],
-    [
-      "Upload authentication",
-      settings.uploadRequireAuth ? "required" : "optional",
-    ],
   ];
   return (
     <>
@@ -31,16 +27,6 @@ export function SettingsPage() {
         Server configuration is managed in config.yml and applied on restart.
         Storage rules are edited on the Rules page and apply immediately.
       </PageToolbar>
-      {!settings.uploadRequireAuth && (
-        <div
-          role="alert"
-          className="alert alert-warning alert-soft mb-4 text-sm"
-        >
-          Uploads do not require authentication. Anonymous uploads are owned by
-          a shared "anonymous" pseudo-user, so they cannot be traced to a
-          pubkey.
-        </div>
-      )}
       <div className="overflow-x-auto rounded-box border border-base-300 bg-base-100">
         <table className="table">
           <tbody>

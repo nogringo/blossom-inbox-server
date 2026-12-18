@@ -51,8 +51,6 @@ or without BUD-11 auth.
 
 `DELETE /:sha256` by a banned pubkey remains allowed, so users can still remove their own content. `GET /list/:pubkey` is not affected by the ban itself.
 
-Anonymous uploads (when `upload.requireAuth` is false) cannot be attributed to a pubkey and are not affected by pubkey bans.
-
 ## Blob bans
 
 A blob ban records:

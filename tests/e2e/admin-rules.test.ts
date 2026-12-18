@@ -1,5 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { encodeBase64Url } from "@std/encoding/base64url";
 import { join } from "@std/path";
+import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
 import { parseConfigText } from "../../src/config/loader.ts";
 import { initDb } from "../../src/db/client.ts";
 import { insertBlob } from "../../src/db/blobs.ts";
@@ -10,6 +12,15 @@ const password = "rules-test-password";
 const authorization = `Basic ${btoa(`admin:${password}`)}`;
 const DAY = 86400;
 
+function uploadAuth(): string {
+  const now = Math.floor(Date.now() / 1000);
+  const event = finalizeEvent(
+    { kind: 24242, created_at: now, tags: [["t", "upload"], ["expiration", String(now + 600)]], content: "Upload" },
+    generateSecretKey(),
+  );
+  return `Nostr ${encodeBase64Url(new TextEncoder().encode(JSON.stringify(event)))}`;
+}
+
 const CONFIG_YAML = `# Test server config
 landing:
   # Title comes from the environment
@@ -17,8 +28,6 @@ landing:
 dashboard:
   enabled: true
   password: ${password}
-upload:
-  requireAuth: false
 storage:
   # Retention rules (managed from the admin console)
   rules:
@@ -45,7 +54,12 @@ async function setup({ writable = true } = {}) {
       }),
     );
   const preflight = (type: string) =>
-    app.fetch(new Request("http://localhost/upload", { method: "HEAD", headers: { "X-Content-Type": type, "X-Content-Length": "10" } }));
+    app.fetch(
+      new Request("http://localhost/upload", {
+        method: "HEAD",
+        headers: { "X-Content-Type": type, "X-Content-Length": "10", Authorization: uploadAuth() },
+      }),
+    );
   const readConfig = () => Deno.readTextFile(configPath);
   const cleanup = async () => {
     db.close();

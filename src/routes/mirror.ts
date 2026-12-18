@@ -242,36 +242,20 @@ export function buildMirrorRouter(
       return errorResponse(ctx, 403, "Mirroring is disabled on this server");
     }
 
-    let auth: ReturnType<typeof requireAuth> | undefined;
-    if (config.mirror.requireAuth) {
-      try {
-        auth = requireAuth(ctx, "upload");
-      } catch (err) {
-        const msg = err instanceof HTTPException ? err.message : String(err);
-        debug(debugPrefix, `rejected: auth failed — ${msg}`);
-        if (err instanceof HTTPException) {
-          return errorResponse(ctx, err.status as 401 | 403, err.message);
-        }
-        throw err;
+    let auth: ReturnType<typeof requireAuth>;
+    let pinTargets: string[];
+    try {
+      auth = requireAuth(ctx, "upload");
+      pinTargets = getPinTargets(auth);
+    } catch (err) {
+      const msg = err instanceof HTTPException ? err.message : String(err);
+      debug(debugPrefix, `rejected: auth failed — ${msg}`);
+      if (err instanceof HTTPException) {
+        return errorResponse(ctx, err.status as 400 | 401 | 403, err.message);
       }
-    } else {
-      // Auth is optional — capture it if present for owner registration
-      auth = ctx.get("auth");
+      throw err;
     }
-
-    let pinTargets: string[] = [];
-    if (auth) {
-      try {
-        pinTargets = getPinTargets(auth);
-      } catch (err) {
-        if (err instanceof HTTPException) {
-          debug(debugPrefix, `rejected: ${err.message}`);
-          return errorResponse(ctx, 400, err.message);
-        }
-        throw err;
-      }
-    }
-    const pinners = pinTargets.length > 0 ? pinTargets : [auth?.pubkey ?? "anonymous"];
+    const pinners = pinTargets.length > 0 ? pinTargets : [auth.pubkey];
 
     if (isAuthPubkeyBanned(ctx, runtime.moderation)) {
       debug(debugPrefix, "rejected: pubkey is banned");
@@ -301,7 +285,7 @@ export function buildMirrorRouter(
 
     debug(
       debugPrefix,
-      `PUT /mirror — url=${mirrorUrl.toString()} pubkey=${auth?.pubkey?.slice(0, 8) ?? "anon"}`,
+      `PUT /mirror — url=${mirrorUrl.toString()} pubkey=${auth.pubkey.slice(0, 8)}`,
     );
 
     if (mirrorUrl.protocol !== "http:" && mirrorUrl.protocol !== "https:") {
@@ -321,7 +305,7 @@ export function buildMirrorRouter(
     // make the server issue outbound requests it would never store for them.
     if (
       config.upload.requirePubkeyInRule && pinTargets.length === 0 &&
-      !pubkeyAllowedByRules(auth?.pubkey, runtime.rules.current(), true)
+      !pubkeyAllowedByRules(auth.pubkey, runtime.rules.current(), true)
     ) {
       debug(
         debugPrefix,
@@ -427,7 +411,7 @@ export function buildMirrorRouter(
     );
 
     const mimeRule = getFileRule(
-      { mimeType, pubkey: auth?.pubkey },
+      { mimeType, pubkey: auth.pubkey },
       runtime.rules.current(),
       config.upload.requirePubkeyInRule,
     );
@@ -580,32 +564,30 @@ export function buildMirrorRouter(
       return errorResponse(ctx, 502, msg);
     }
 
-    if (auth) {
-      const xTags = auth.tags.filter((t) => t[0] === "x");
-      if (xTags.length === 0) {
-        await storage.abortWrite(session).catch(() => {});
-        debug(
-          debugPrefix,
-          `rejected: auth event missing x tag for hash=${hash.slice(0, 8)}`,
-        );
-        return errorResponse(
-          ctx,
-          403,
-          "Auth event is missing required x tag for PUT /mirror",
-        );
-      }
-      if (!xTags.some((t) => t[1] === hash)) {
-        await storage.abortWrite(session).catch(() => {});
-        debug(
-          debugPrefix,
-          `rejected: x tag mismatch — hash=${hash.slice(0, 8)} not in auth tags`,
-        );
-        return errorResponse(
-          ctx,
-          403,
-          `Auth token does not authorize mirroring blob ${hash}`,
-        );
-      }
+    const xTags = auth.tags.filter((t) => t[0] === "x");
+    if (xTags.length === 0) {
+      await storage.abortWrite(session).catch(() => {});
+      debug(
+        debugPrefix,
+        `rejected: auth event missing x tag for hash=${hash.slice(0, 8)}`,
+      );
+      return errorResponse(
+        ctx,
+        403,
+        "Auth event is missing required x tag for PUT /mirror",
+      );
+    }
+    if (!xTags.some((t) => t[1] === hash)) {
+      await storage.abortWrite(session).catch(() => {});
+      debug(
+        debugPrefix,
+        `rejected: x tag mismatch — hash=${hash.slice(0, 8)} not in auth tags`,
+      );
+      return errorResponse(
+        ctx,
+        403,
+        `Auth token does not authorize mirroring blob ${hash}`,
+      );
     }
 
     // Moderation: the downloaded content is checked again (the origin may serve other bytes).
@@ -619,16 +601,14 @@ export function buildMirrorRouter(
 
     // Anyone who does not pin the blob yet stores it like a new one and gets the
     // same response, so mirroring does not reveal whether it already exists.
-    const existing = auth && (await isOwner(db, hash, auth.pubkey)) ? await getBlob(db, hash) : null;
+    const existing = (await isOwner(db, hash, auth.pubkey)) ? await getBlob(db, hash) : null;
     if (existing) {
       await storage.abortWrite(session).catch(() => {});
       debug(
         debugPrefix,
         `dedup hit — returning existing blob ${hash.slice(0, 8)}`,
       );
-      if (auth) {
-        await pinBlob(db, hash, pinners, Math.floor(Date.now() / 1000));
-      }
+      await pinBlob(db, hash, pinners, Math.floor(Date.now() / 1000));
       const baseUrl = getBaseUrl(ctx.req.raw, config.publicDomain);
       const url = getBlobUrl(existing.sha256, existing.type, baseUrl);
       const type = existing.type ?? "application/octet-stream";

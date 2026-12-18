@@ -18,7 +18,6 @@ export function createConfigurationService(config: Config, runtime: ServerRuntim
           storageRuleCount: runtime.rules.current().length,
           uploadEnabled: config.upload.enabled,
           uploadMaxSize: config.upload.maxSize,
-          uploadRequireAuth: config.upload.requireAuth,
         },
       };
     },

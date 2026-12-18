@@ -1,8 +1,8 @@
 /**
- * BUD-02: DELETE /:sha256[.ext]
+ * BUD-12: DELETE /:sha256[.ext]
  *
  * Auth required (BUD-11, t=delete).
- * Checks that the requesting pubkey is an owner of the blob.
+ * Removes the signer's pin, then the blob once nobody pins it (draft BUD blob pinning).
  * Multiple x tags must NOT be interpreted as multi-delete.
  *
  * Accepts both bare-hash URLs (DELETE /<sha256>) and extension URLs
@@ -19,7 +19,6 @@ import { countOwners, deleteBlob, getBlob, getMediaThumbnailsForParent, isOwner,
 import { requireAuth, requireXTag } from "../middleware/auth.ts";
 import type { BlossomVariables } from "../middleware/auth.ts";
 import { errorResponse } from "../middleware/errors.ts";
-import type { Config } from "../config/schema.ts";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -32,7 +31,6 @@ function mimeToExt(mime: string | null): string {
 export function buildDeleteRouter(
   db: Client,
   storage: IBlobStorage,
-  config: Config,
 ): Hono<{ Variables: BlossomVariables }> {
   const app = new Hono<{ Variables: BlossomVariables }>();
 
@@ -46,19 +44,12 @@ export function buildDeleteRouter(
       return errorResponse(ctx, 400, "Invalid sha256 hash");
     }
 
-    // Auth enforcement
-    let pubkey: string | null = null;
-    if (config.delete.requireAuth) {
-      const auth = requireAuth(ctx, "delete");
-      pubkey = auth.pubkey;
+    const auth = requireAuth(ctx, "delete");
+    requireXTag(auth, hash);
 
-      // BUD-11: the delete auth event must include the blob hash in an x tag
-      requireXTag(auth, hash);
-
-      // A non-owner gets the same 404 as for a missing blob, so this does not reveal whether it exists
-      if (!(await isOwner(db, hash, pubkey))) {
-        return errorResponse(ctx, 404, "Blob not found");
-      }
+    // A non-owner gets the same 404 as for a missing blob, so this does not reveal whether it exists
+    if (!(await isOwner(db, hash, auth.pubkey))) {
+      return errorResponse(ctx, 404, "Blob not found");
     }
 
     const blob = await getBlob(db, hash);
@@ -68,19 +59,11 @@ export function buildDeleteRouter(
 
     const ext = mimeToExt(blob.type);
 
-    if (pubkey !== null) {
-      // Remove only this pubkey's ownership record
-      await removeOwner(db, hash, pubkey);
-
-      const remaining = await countOwners(db, hash);
-
-      if (remaining > 0) {
-        // Other owners still hold references — leave the blob in place
-        return ctx.body(null, 204);
-      }
+    await removeOwner(db, hash, auth.pubkey);
+    if ((await countOwners(db, hash)) > 0) {
+      return ctx.body(null, 204);
     }
 
-    // No owners left (or unauthenticated delete) — purge the blob entirely
     const thumbnails = await getMediaThumbnailsForParent(db, hash);
     await deleteBlob(db, hash);
 

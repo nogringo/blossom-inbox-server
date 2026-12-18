@@ -6,7 +6,7 @@
 let
   inherit (pkgs) lib;
 
-  adminBundleHash = "sha256-SAew3Ihq8QFLjYE4tCr3oRrerjqntZoSlS1Yd7OjpNg=";
+  adminBundleHash = "sha256-5tlJ/laBGAHnaPpD92EEXOvrBC38rKIFcMovMGxxOdM=";
   adminBundle = (pkgs.buildDenoBundle {
     pname = "blossom-server-admin";
     inherit version src;
@@ -41,7 +41,7 @@ let
       "--platform=browser"
     ];
 
-    hash = "sha256-84w1GSRTwuYIcZqufM3Mxk8j1uEmT1y88xOuK4AWaMo=";
+    hash = "sha256-fhAHuNlN67FFKSbRH/U0o577I10RMyhO4+W3/EGLX/A=";
   };
 
   styles = pkgs.runCommand "blossom-server-styles-${version}.css" {

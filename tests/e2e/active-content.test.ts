@@ -133,7 +133,7 @@ Deno.test("blob responses isolate active content without changing ordinary retri
     const [active, ordinary, unmappedActive, multipartActive] = fixtures;
     const config = ConfigSchema.parse({
       publicDomain: "localhost",
-      upload: { enabled: false, requireAuth: false },
+      upload: { enabled: false },
     });
     const app = await buildApp(db, storage, config);
     const fetchBlob = (request: Request) => {

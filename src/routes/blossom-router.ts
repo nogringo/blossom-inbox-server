@@ -69,8 +69,8 @@ export function buildBlossomRouter(
   // BUD-05: PUT /media, HEAD /media
   app.route("/", buildMediaRouter(db, storage, config, runtime));
 
-  // BUD-02: DELETE /:sha256
-  app.route("/", buildDeleteRouter(db, storage, config));
+  // BUD-12: DELETE /:sha256
+  app.route("/", buildDeleteRouter(db, storage));
 
   // BUD-02: GET /list/:pubkey — mounted before blob catch-all so /list/:pubkey
   // is not caught by GET /:sha256.

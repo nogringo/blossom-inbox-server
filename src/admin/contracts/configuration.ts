@@ -12,6 +12,5 @@ export interface ConfigurationSummary {
     storageRuleCount: number;
     uploadEnabled: boolean;
     uploadMaxSize: number;
-    uploadRequireAuth: boolean;
   };
 }
