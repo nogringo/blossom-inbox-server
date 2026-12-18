@@ -1,6 +1,6 @@
 # blossom-server
 
-## Unreleased
+## 8.0.0 - 2026-12-18
 
 ### Major Changes
 
