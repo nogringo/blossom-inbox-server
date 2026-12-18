@@ -42,7 +42,7 @@ nixos-rebuild switch \
 ```
 
 For a real deployment, copy [`example-vm.nix`](./example-vm.nix) into your own NixOS flake, remove the QEMU-only `virtualisation` block, add the target's
-hardware configuration, require upload authentication, and set `publicDomain` to its externally visible hostname. A minimal consumer looks like this:
+hardware configuration and set `publicDomain` to its externally visible hostname. A minimal consumer looks like this:
 
 ```nix
 {

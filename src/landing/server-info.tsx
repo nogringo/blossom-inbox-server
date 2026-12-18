@@ -26,17 +26,9 @@ export const ServerInfo: FC<{ config: Config; rules: StorageRule[] }> = ({ confi
         </div>
         <div class="flex items-center justify-between">
           <span class="text-gray-400 text-sm">Authentication</span>
-          {upload.requireAuth
-            ? (
-              <span class="bg-yellow-900 text-yellow-300 text-xs font-semibold px-2 py-1 rounded">
-                Required
-              </span>
-            )
-            : (
-              <span class="bg-green-900 text-green-300 text-xs font-semibold px-2 py-1 rounded">
-                Open
-              </span>
-            )}
+          <span class="bg-yellow-900 text-yellow-300 text-xs font-semibold px-2 py-1 rounded">
+            Required
+          </span>
         </div>
         <div class="flex items-start justify-between gap-4">
           <span class="text-gray-400 text-sm shrink-0">Accepted types</span>
@@ -69,20 +61,6 @@ export const ServerInfo: FC<{ config: Config; rules: StorageRule[] }> = ({ confi
         </div>
         {media.enabled && (
           <>
-            <div class="flex items-center justify-between">
-              <span class="text-gray-400 text-sm">Media auth</span>
-              {media.requireAuth
-                ? (
-                  <span class="bg-yellow-900 text-yellow-300 text-xs font-semibold px-2 py-1 rounded">
-                    Required
-                  </span>
-                )
-                : (
-                  <span class="bg-green-900 text-green-300 text-xs font-semibold px-2 py-1 rounded">
-                    Open
-                  </span>
-                )}
-            </div>
             <div class="flex items-center justify-between">
               <span class="text-gray-400 text-sm">Max media size</span>
               <span class="font-mono text-white">

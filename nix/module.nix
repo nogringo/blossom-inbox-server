@@ -39,7 +39,6 @@ in
       default = { };
       example = {
         publicDomain = "blobs.example.com";
-        upload.requireAuth = true;
       };
       description = ''
         Blossom configuration rendered as YAML. Secret values should use

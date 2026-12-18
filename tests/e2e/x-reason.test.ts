@@ -34,7 +34,7 @@ const testOpts = { sanitizeOps: false, sanitizeResources: false } as const;
 const sk = generateSecretKey();
 let app: Hono<{ Variables: BlossomVariables }>;
 
-function authHeader(verb: "get" | "list"): string {
+function authHeader(verb: "get" | "list" | "upload" | "media"): string {
   const now = Math.floor(Date.now() / 1000);
   const event = finalizeEvent(
     { kind: 24242, created_at: now, tags: [["t", verb], ["expiration", String(now + 600)]], content: "Authorize" },
@@ -46,7 +46,7 @@ let tmpDir: string;
 let cleanup: () => Promise<void>;
 
 // ---------------------------------------------------------------------------
-// Setup — initialize shared server with all endpoints enabled, no auth
+// Setup — initialize shared server with all endpoints enabled
 // ---------------------------------------------------------------------------
 
 Deno.test({
@@ -64,8 +64,8 @@ Deno.test({
 
     const config = ConfigSchema.parse({
       publicDomain: "localhost",
-      upload: { requireAuth: false, enabled: true },
-      media: { enabled: true, requireAuth: false, maxSize: 10_000_000 },
+      upload: { enabled: true },
+      media: { enabled: true, maxSize: 10_000_000 },
       list: { enabled: true },
     });
 
@@ -105,11 +105,11 @@ Deno.test({
     const res = await app.fetch(
       new Request("http://localhost/upload", {
         method: "PUT",
-        headers: { "Content-Type": "application/octet-stream" },
+        headers: { "Content-Type": "application/octet-stream", Authorization: authHeader("upload") },
         body: new Uint8Array(10),
       }),
     );
-    // Should get 411 (Length Required) with X-Reason
+    assertEquals(res.status, 411);
     const reason = res.headers.get("X-Reason");
     assertNotEquals(reason, null, "X-Reason header must be present on error");
     assertNotEquals(reason, "", "X-Reason header must be non-empty");
@@ -124,7 +124,7 @@ Deno.test({
     const res = await app.fetch(
       new Request("http://localhost/media", {
         method: "HEAD",
-        headers: { "X-Content-Length": "999999999" },
+        headers: { "X-Content-Length": "999999999", Authorization: authHeader("media") },
       }),
     );
     assertEquals(res.status, 413);
@@ -149,6 +149,7 @@ Deno.test({
         headers: {
           "Content-Length": oversizedBytes,
           "Content-Type": "application/octet-stream",
+          Authorization: authHeader("upload"),
         },
         body: body.slice(),
       }),

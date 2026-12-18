@@ -7,22 +7,16 @@ import type { FC } from "@hono/hono/jsx";
  * can read it without a separate API call.
  */
 export const UploadIsland: FC<{
-  requireAuth: boolean;
   uploadEnabled: boolean;
   mediaEnabled: boolean;
-  mediaRequireAuth: boolean;
   optimizeByDefault: boolean;
   mirrorEnabled: boolean;
-  mirrorRequireAuth: boolean;
 }> = (
   {
-    requireAuth,
     uploadEnabled,
     mediaEnabled,
-    mediaRequireAuth,
     optimizeByDefault,
     mirrorEnabled,
-    mirrorRequireAuth,
   },
 ) => (
   <section>
@@ -32,12 +26,9 @@ export const UploadIsland: FC<{
         <div>
           <div
             id="upload-root"
-            data-require-auth={String(requireAuth)}
             data-media-enabled={String(mediaEnabled)}
-            data-media-require-auth={String(mediaRequireAuth)}
             data-optimize-by-default={String(mediaEnabled && optimizeByDefault)}
             data-mirror-enabled={String(mirrorEnabled)}
-            data-mirror-require-auth={String(mirrorRequireAuth)}
             class="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden"
           >
             {/* Static fallback shown before JS loads */}

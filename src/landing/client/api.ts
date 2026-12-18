@@ -36,14 +36,14 @@ export async function preflightUpload(
   sha256: string,
   contentType: string,
   contentLength: number,
-  authHeader?: string,
+  authHeader: string,
 ): Promise<PreflightResult> {
   const headers: Record<string, string> = {
     "X-SHA-256": sha256,
     "X-Content-Type": contentType,
     "X-Content-Length": String(contentLength),
+    "Authorization": authHeader,
   };
-  if (authHeader) headers["Authorization"] = authHeader;
 
   const res = await fetch(endpoint, { method: "HEAD", headers });
   return {
@@ -115,12 +115,12 @@ export function xhrUpload(
  */
 export async function mirrorPut(
   blobUrl: string,
-  authHeader?: string,
+  authHeader: string,
 ): Promise<UploadResult> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    "Authorization": authHeader,
   };
-  if (authHeader) headers["Authorization"] = authHeader;
 
   const res = await fetch("/mirror", {
     method: "PUT",

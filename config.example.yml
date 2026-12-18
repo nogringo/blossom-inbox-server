@@ -179,10 +179,6 @@ upload:
   # Enable the PUT /upload and PUT /pin endpoints. Set to false for a read-only server.
   enabled: true
 
-  # Require a valid BUD-11 Nostr auth event for uploads.
-  # When false, anonymous uploads are accepted (not recommended in production).
-  requireAuth: true
-
   # Maximum blob size in bytes, enforced from Content-Length before reading the body.
   # Requests without Content-Length receive 411 Length Required.
   maxSize: 2147483648 # 2 GB
@@ -218,9 +214,6 @@ mirror:
   # Allows clients to request the server fetch and store a blob from a remote URL.
   enabled: true
 
-  # Require a valid BUD-11 Nostr auth event for mirror requests.
-  requireAuth: true
-
   # Timeout (ms) to establish the connection and receive response headers from
   # the origin server. Does NOT apply to body streaming — use bodyTimeout for that.
   # 0 = no timeout.
@@ -230,15 +223,6 @@ mirror:
   # 0 = no timeout (default — recommended for large blobs such as videos).
   # Set a value only if you need a hard cap on total mirror duration.
   bodyTimeout: 0
-
-# ---------------------------------------------------------------------------
-# Delete  (BUD-02)
-# ---------------------------------------------------------------------------
-
-delete:
-  # Require a valid BUD-11 Nostr auth event to delete blobs.
-  # When false, any client may delete any blob (not recommended).
-  requireAuth: true
 
 # ---------------------------------------------------------------------------
 # List  (BUD-02)
@@ -268,9 +252,6 @@ media:
   # not just metadata stripping. No effect when media.enabled is false.
   # API clients, /upload and /mirror are unaffected.
   optimizeByDefault: false
-
-  # Require a valid BUD-11 Nostr auth event for media uploads.
-  requireAuth: true
 
   # Require the uploader's Nostr pubkey to appear in the matching storage rule's
   # "pubkeys" list. Enabled by default to prevent unrestricted media processing.

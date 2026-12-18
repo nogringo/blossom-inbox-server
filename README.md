@@ -182,14 +182,12 @@ Compose example and NixOS module enable this safeguard automatically; direct sou
 | `storage.nip05.refreshIntervalMs` | `600000`         | How often (ms) rules with `nip05Domains` re-fetch `/.well-known/nostr.json`; 0 = startup only                          |
 | `storage.nip05.timeoutMs`         | `5000`           | Timeout (ms) for a single `nostr.json` fetch; a failed fetch keeps the previously fetched pubkeys                      |
 | `upload.enabled`                  | `true`           | Enable `PUT /upload` and `PUT /pin`                                                                                    |
-| `upload.requireAuth`              | `true`           | Require Nostr auth for uploads                                                                                         |
 | `upload.maxSize`                  | `2147483648`     | Maximum upload size in bytes (2 GB)                                                                                    |
 | `upload.workers`                  | `0`              | Upload worker threads (0 = one per CPU core)                                                                           |
 | `upload.requirePubkeyInRule`      | `false`          | Reject uploads unless the uploader's pubkey, or each `p` pubkey the token pins for, appears in a storage rule          |
 | `mirror.enabled`                  | `true`           | Enable `PUT /mirror` (BUD-04)                                                                                          |
 | `mirror.connectTimeout`           | `30000`          | Timeout (ms) to connect to the origin; 0 = no limit                                                                    |
 | `mirror.bodyTimeout`              | `0`              | Timeout (ms) for full body transfer from origin; 0 = no limit                                                          |
-| `delete.requireAuth`              | `true`           | Require Nostr auth for deletes                                                                                         |
 | `list.enabled`                    | `false`          | Enable `GET /list/:pubkey` (BUD-02), which only lists the signer's own blobs; disabled by default                      |
 | `media.enabled`                   | `false`          | Enable `PUT /media` (BUD-05); requires ffmpeg for video                                                                |
 | `media.requirePubkeyInRule`       | `true`           | Reject media uploads unless the uploader's pubkey appears in the matching storage rule                                 |
@@ -311,27 +309,27 @@ Example event (before signing):
 
 ### Blob Endpoints (BUD-01 / BUD-02)
 
-| Method   | Path             | Auth       | Description                                                                                                                                           |
-| -------- | ---------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/:sha256[.ext]` | Required   | Download a blob by its SHA-256 hash with a `get` token from a pubkey that pins it. Extension is advisory. Supports `Range`, `If-None-Match`.          |
-| `HEAD`   | `/:sha256[.ext]` | Required   | Same as GET without the body.                                                                                                                         |
-| `PUT`    | `/upload`        | Required\* | Upload a blob. `Content-Length` is required. Returns a `BlobDescriptor`.                                                                              |
-| `HEAD`   | `/upload`        | Required\* | Preflight check (BUD-06). Send `X-Content-Length`, `X-Content-Type`, `X-SHA-256` to verify the server will accept the upload before sending the body. |
-| `DELETE` | `/:sha256`       | Required\* | Remove the signer's pin on a blob. The file is removed once no pubkey pins it.                                                                        |
-| `GET`    | `/list/:pubkey`  | Required   | List the blobs a pubkey pins, with a `list` token it signed. Disabled by default (`list.enabled: false`).                                             |
+| Method   | Path             | Auth     | Description                                                                                                                                           |
+| -------- | ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `/:sha256[.ext]` | Required | Download a blob by its SHA-256 hash with a `get` token from a pubkey that pins it. Extension is advisory. Supports `Range`, `If-None-Match`.          |
+| `HEAD`   | `/:sha256[.ext]` | Required | Same as GET without the body.                                                                                                                         |
+| `PUT`    | `/upload`        | Required | Upload a blob. `Content-Length` is required. Returns a `BlobDescriptor`.                                                                              |
+| `HEAD`   | `/upload`        | Required | Preflight check (BUD-06). Send `X-Content-Length`, `X-Content-Type`, `X-SHA-256` to verify the server will accept the upload before sending the body. |
+| `DELETE` | `/:sha256`       | Required | Remove the signer's pin on a blob. The file is removed once no pubkey pins it.                                                                        |
+| `GET`    | `/list/:pubkey`  | Required | List the blobs a pubkey pins, with a `list` token it signed. Disabled by default (`list.enabled: false`).                                             |
 
 ### Mirror Endpoint (BUD-04)
 
-| Method | Path      | Auth       | Description                                                                                    |
-| ------ | --------- | ---------- | ---------------------------------------------------------------------------------------------- |
-| `PUT`  | `/mirror` | Required\* | Fetch a remote blob and store it locally. JSON body: `{ "url": "https://..." }`. SSRF-guarded. |
+| Method | Path      | Auth     | Description                                                                                    |
+| ------ | --------- | -------- | ---------------------------------------------------------------------------------------------- |
+| `PUT`  | `/mirror` | Required | Fetch a remote blob and store it locally. JSON body: `{ "url": "https://..." }`. SSRF-guarded. |
 
 ### Media Endpoint (BUD-05)
 
-| Method | Path     | Auth       | Description                                                                                             |
-| ------ | -------- | ---------- | ------------------------------------------------------------------------------------------------------- |
-| `PUT`  | `/media` | Required\* | Upload an image or video; the server optimises/transcodes it and returns the optimised blob descriptor. |
-| `HEAD` | `/media` | Required\* | Preflight check for the media endpoint.                                                                 |
+| Method | Path     | Auth     | Description                                                                                             |
+| ------ | -------- | -------- | ------------------------------------------------------------------------------------------------------- |
+| `PUT`  | `/media` | Required | Upload an image or video; the server optimises/transcodes it and returns the optimised blob descriptor. |
+| `HEAD` | `/media` | Required | Preflight check for the media endpoint.                                                                 |
 
 ### Pin Endpoints (draft blob pinning BUD)
 
@@ -360,17 +358,16 @@ recipient deleted what it sent:
   `PUT /media`. Anyone else sends the whole blob and gets the response of a new upload.
 - `GET /list/:pubkey` only lists the signer's own pins.
 
-Blobs uploaded without a token (`upload.requireAuth: false`) have no pubkey that can read them. With the S3 backend, keep the bucket private: a public bucket
-lets anyone check a hash directly. For the same reason the server refuses `storage.s3.publicURL` and proxies every download. The admin console previews blobs
-through `/admin/api/blobs/:sha256/content`, behind its Basic Auth.
+Uploads, mirrors, media uploads and deletes always need a token: a blob stored without one would have no pubkey that can read it, and a delete without one would
+reveal whether a blob exists. The former `requireAuth` options are gone, and a config that sets one to `false` is refused at startup. With the S3 backend, keep
+the bucket private: a public bucket lets anyone check a hash directly. For the same reason the server refuses `storage.s3.publicURL` and proxies every download.
+The admin console previews blobs through `/admin/api/blobs/:sha256/content`, behind its Basic Auth.
 
 ### Report Endpoint (BUD-09)
 
 | Method | Path      | Auth | Description                                                               |
 | ------ | --------- | ---- | ------------------------------------------------------------------------- |
 | `PUT`  | `/report` | None | Submit a NIP-56 kind:1984 Nostr event to flag a blob for operator review. |
-
-_\* Auth requirement is configurable per-endpoint via `requireAuth` in the config._
 
 ### Response Format
 

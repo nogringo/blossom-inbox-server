@@ -7,6 +7,7 @@
 import type { Hono } from "@hono/hono";
 import { assertEquals } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding/base64url";
+import { encodeHex } from "@std/encoding/hex";
 import { join } from "@std/path";
 import type { NostrEvent } from "nostr-tools";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
@@ -21,13 +22,13 @@ const allowedSk = generateSecretKey();
 const allowedPk = getPublicKey(allowedSk);
 const strangerSk = generateSecretKey();
 
-function authHeader(sk: Uint8Array): string {
+function authHeader(sk: Uint8Array, hash?: string): string {
   const now = Math.floor(Date.now() / 1000);
   const ev: NostrEvent = finalizeEvent(
     {
       kind: 24242,
       created_at: now,
-      tags: [["t", "upload"], ["expiration", String(now + 600)]],
+      tags: [["t", "upload"], ["expiration", String(now + 600)], ...(hash ? [["x", hash]] : [])],
       content: "mirror test",
     },
     sk,
@@ -51,8 +52,8 @@ Deno.test({
 
     const config = ConfigSchema.parse({
       publicDomain: "localhost",
-      upload: { requireAuth: true, enabled: true, requirePubkeyInRule: true },
-      mirror: { enabled: true, requireAuth: true },
+      upload: { enabled: true, requirePubkeyInRule: true },
+      mirror: { enabled: true },
       storage: {
         backend: "local",
         rules: [
@@ -125,8 +126,8 @@ Deno.test({
     const pool = initPool(1, 4, 500, db, { path: dbPath });
     const config = ConfigSchema.parse({
       publicDomain: "localhost",
-      upload: { requireAuth: false, enabled: true, maxSize: 100 },
-      mirror: { enabled: true, requireAuth: false },
+      upload: { enabled: true, maxSize: 100 },
+      mirror: { enabled: true },
       storage: { rules: [{ type: "*", expiration: "1 month" }] },
     });
     const app: Hono<{ Variables: BlossomVariables }> = await buildApp(
@@ -154,7 +155,7 @@ Deno.test({
       const res = await app.fetch(
         new Request("http://localhost/mirror", {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: authHeader(allowedSk) },
           body: JSON.stringify({
             url: "https://1.1.1.1/blob",
           }),
@@ -191,8 +192,8 @@ Deno.test({
     const pool = initPool(1, 4, 500, db, { path: dbPath });
     const config = ConfigSchema.parse({
       publicDomain: "localhost",
-      upload: { requireAuth: false, enabled: true },
-      mirror: { enabled: true, requireAuth: false },
+      upload: { enabled: true },
+      mirror: { enabled: true },
       storage: { rules: [{ type: "*", expiration: "1 month" }] },
     });
     const app: Hono<{ Variables: BlossomVariables }> = await buildApp(
@@ -209,11 +210,13 @@ Deno.test({
       );
 
     try {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("same mirrored bytes"));
+      const hash = encodeHex(new Uint8Array(digest));
       const mirror = () =>
         app.fetch(
           new Request("http://localhost/mirror", {
             method: "PUT",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", Authorization: authHeader(allowedSk, hash) },
             body: JSON.stringify({ url: "https://1.1.1.1/blob" }),
           }),
         );
@@ -225,7 +228,8 @@ Deno.test({
       const second = await mirror();
       assertEquals(second.status, 200);
       const secondDescriptor = await second.json() as { sha256: string };
-      assertEquals(secondDescriptor.sha256, firstDescriptor.sha256);
+      assertEquals(firstDescriptor.sha256, hash);
+      assertEquals(secondDescriptor.sha256, hash);
 
       const tempFiles = [];
       for await (const entry of Deno.readDir(storage.tmpDir)) {

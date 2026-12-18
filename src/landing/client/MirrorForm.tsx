@@ -23,10 +23,8 @@ function retryDelay(attempt: number, retryAfter?: number): number {
 }
 
 export function MirrorForm({
-  requireAuth,
   onQueueChange,
 }: {
-  requireAuth: boolean;
   onQueueChange: (hasItems: boolean) => void;
 }) {
   const [phase, setPhase] = useState<MirrorPhase>("input");
@@ -103,7 +101,7 @@ export function MirrorForm({
 
   /** Mirror a single item with auto-retry for 429/503. */
   const mirrorOne = useCallback(
-    async (item: MirrorItem, getAuth?: () => Promise<string>) => {
+    async (item: MirrorItem, getAuth: () => Promise<string>) => {
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
           patchItem(item.id, {
@@ -111,7 +109,7 @@ export function MirrorForm({
           });
           const { descriptor, status } = await mirrorPut(
             item.mirrorUrl,
-            await getAuth?.(),
+            await getAuth(),
           );
           patchItem(item.id, {
             status: status === 200 ? "exists" : "done",
@@ -152,44 +150,40 @@ export function MirrorForm({
     const transfer = createLimiter(MIRROR_CONCURRENCY);
     const jobs: Promise<void>[] = [];
     try {
-      if (!requireAuth) {
-        for (const item of pending) jobs.push(transfer(() => mirrorOne(item)));
-      } else {
-        const eligible = pending.filter((item) => {
-          if (new Set(item.allHashes).size <= MAX_X_TAGS_PER_EVENT) return true;
-          patchItem(item.id, {
-            status: "error",
-            error: "Too many hashes in one mirror URL",
-          });
-          return false;
+      const eligible = pending.filter((item) => {
+        if (new Set(item.allHashes).size <= MAX_X_TAGS_PER_EVENT) return true;
+        patchItem(item.id, {
+          status: "error",
+          error: "Too many hashes in one mirror URL",
         });
-        for (
-          const batch of authorizationBatches(
-            eligible,
-            (item) => item.allHashes,
-            MAX_X_TAGS_PER_EVENT,
-          )
-        ) {
-          for (const item of batch) patchItem(item.id, { status: "signing" });
-          try {
-            const getAuth = batchAuthorization(
-              ensureIdentity(),
-              batch.flatMap((item) => item.allHashes),
-              "upload",
-              "Mirror blobs",
-            );
-            await getAuth();
-            for (const item of batch) {
-              patchItem(item.id, { status: "queued" });
-              jobs.push(transfer(() => mirrorOne(item, getAuth)));
-            }
-          } catch (err) {
-            for (const item of batch) {
-              patchItem(item.id, {
-                status: "error",
-                error: err instanceof Error ? err.message : String(err),
-              });
-            }
+        return false;
+      });
+      for (
+        const batch of authorizationBatches(
+          eligible,
+          (item) => item.allHashes,
+          MAX_X_TAGS_PER_EVENT,
+        )
+      ) {
+        for (const item of batch) patchItem(item.id, { status: "signing" });
+        try {
+          const getAuth = batchAuthorization(
+            ensureIdentity(),
+            batch.flatMap((item) => item.allHashes),
+            "upload",
+            "Mirror blobs",
+          );
+          await getAuth();
+          for (const item of batch) {
+            patchItem(item.id, { status: "queued" });
+            jobs.push(transfer(() => mirrorOne(item, getAuth)));
+          }
+        } catch (err) {
+          for (const item of batch) {
+            patchItem(item.id, {
+              status: "error",
+              error: err instanceof Error ? err.message : String(err),
+            });
           }
         }
       }
@@ -198,7 +192,7 @@ export function MirrorForm({
       running.current = false;
       setIsRunning(false);
     }
-  }, [requireAuth, patchItem, mirrorOne]);
+  }, [patchItem, mirrorOne]);
 
   const TERMINAL_STATUSES: MirrorStatus[] = ["done", "exists", "error"];
   const WORKING_STATUSES: MirrorStatus[] = ["signing", "mirroring", "retrying"];
@@ -268,11 +262,6 @@ export function MirrorForm({
       <div class="flex items-center justify-between">
         <p class="text-sm text-gray-400">
           {items.length} blob{items.length === 1 ? "" : "s"} to mirror
-          {requireAuth && (
-            <span class="ml-2 text-xs text-gray-500">
-              &middot; auth required
-            </span>
-          )}
         </p>
         {!isWorking && (
           <button

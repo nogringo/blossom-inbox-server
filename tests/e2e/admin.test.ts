@@ -75,7 +75,7 @@ Deno.test("admin namespace isolates auth, API contracts, the React shell, and di
     assertEquals(summary.managementMode, "deployment-managed");
     assertEquals(summary.editable, false);
     assertEquals(summary.configFile, { path: null, exists: false, writable: false });
-    assertEquals(Object.keys(summary.settings).sort(), ["storageBackend", "storageRuleCount", "uploadEnabled", "uploadMaxSize", "uploadRequireAuth"]);
+    assertEquals(Object.keys(summary.settings).sort(), ["storageBackend", "storageRuleCount", "uploadEnabled", "uploadMaxSize"]);
     assert(!JSON.stringify(summary).includes(password));
 
     for (let i = 0; i < 3; i++) {

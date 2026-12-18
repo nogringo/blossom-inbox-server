@@ -72,6 +72,15 @@ function encodeAuth(event: NostrEvent): string {
   return `Nostr ${encodeBase64Url(new TextEncoder().encode(JSON.stringify(event)))}`;
 }
 
+/** Add a media token scoped to the declared hash, or to the hash of a byte body. */
+async function signedInit(init: RequestInit = {}, secretKey = sk): Promise<RequestInit> {
+  const headers = new Headers(init.headers);
+  const declared = headers.get("X-SHA-256") ?? "";
+  const hash = /^[0-9a-f]{64}$/.test(declared) ? declared : init.body instanceof Uint8Array ? await sha256Hex(init.body) : undefined;
+  headers.set("Authorization", encodeAuth(makeMediaAuth({ hash }, secretKey)));
+  return { ...init, headers };
+}
+
 // ---------------------------------------------------------------------------
 // Shared server setup
 // ---------------------------------------------------------------------------
@@ -110,13 +119,11 @@ Deno.test({
         ],
       },
       upload: {
-        requireAuth: false,
         enabled: true,
         requirePubkeyInRule: true,
       },
       media: {
         enabled: true,
-        requireAuth: false,
         requirePubkeyInRule: false,
         maxSize: 10_000_000,
         tmpDir: join(tmpDir, "media-tmp"),
@@ -132,10 +139,9 @@ Deno.test({
           { type: "image/*", expiration: "1 month", pubkeys: [_pk] },
         ],
       },
-      upload: { requireAuth: false, requirePubkeyInRule: false },
+      upload: { requirePubkeyInRule: false },
       media: {
         enabled: true,
-        requireAuth: false,
         requirePubkeyInRule: true,
         maxSize: 10_000_000,
       },
@@ -159,20 +165,23 @@ Deno.test({
     let cancelled = false;
     try {
       const res = await app.fetch(
-        new Request("http://localhost/media", {
-          method: "PUT",
-          headers: { "Content-Length": "1", "Content-Type": "image/png" },
-          body: new ReadableStream({
-            cancel() {
-              cancelled = true;
-            },
+        new Request(
+          "http://localhost/media",
+          await signedInit({
+            method: "PUT",
+            headers: { "Content-Length": "1", "Content-Type": "image/png" },
+            body: new ReadableStream({
+              cancel() {
+                cancelled = true;
+              },
+            }),
           }),
-        }),
+        ),
       );
       assertEquals(res.status, 503);
       assertEquals(cancelled, true);
       await res.body?.cancel();
-      const preflight = await app.fetch(new Request("http://localhost/media", { method: "HEAD" }));
+      const preflight = await app.fetch(new Request("http://localhost/media", await signedInit({ method: "HEAD" })));
       assertEquals(preflight.status, 503);
       await preflight.body?.cancel();
     } finally {
@@ -188,11 +197,14 @@ Deno.test({
   name: "PUT /media: unsupported input cleans staged files and releases processing capacity",
   async fn() {
     const res = await app.fetch(
-      new Request("http://localhost/media", {
-        method: "PUT",
-        headers: { "Content-Length": "4", "Content-Type": "image/png" },
-        body: new Uint8Array([1, 2, 3, 4]),
-      }),
+      new Request(
+        "http://localhost/media",
+        await signedInit({
+          method: "PUT",
+          headers: { "Content-Length": "4", "Content-Type": "image/png" },
+          body: new Uint8Array([1, 2, 3, 4]),
+        }),
+      ),
     );
     assertEquals(res.status, 422);
     await res.body?.cancel();
@@ -228,15 +240,18 @@ Deno.test({
     await db.execute("PRAGMA foreign_keys=ON");
 
     const res = await app.fetch(
-      new Request("http://localhost/media", {
-        method: "PUT",
-        headers: {
-          "Content-Length": String(png.byteLength),
-          "Content-Type": "image/png",
-          "X-SHA-256": originalHash,
-        },
-        body: png,
-      }),
+      new Request(
+        "http://localhost/media",
+        await signedInit({
+          method: "PUT",
+          headers: {
+            "Content-Length": String(png.byteLength),
+            "Content-Type": "image/png",
+            "X-SHA-256": originalHash,
+          },
+          body: png,
+        }),
+      ),
     );
 
     assertEquals(res.status, 201);
@@ -257,22 +272,25 @@ Deno.test({
         create: { width: 2, height: 1, channels: 4, background: { r: 0, g: 0, b: 255, alpha: 1 } },
       }).png().toBuffer(),
     );
-    const put = () =>
+    const put = async (secretKey: Uint8Array) =>
       app.fetch(
-        new Request("http://localhost/media", {
-          method: "PUT",
-          headers: { "Content-Length": String(png.byteLength), "Content-Type": "image/png" },
-          body: png,
-        }),
+        new Request(
+          "http://localhost/media",
+          await signedInit({
+            method: "PUT",
+            headers: { "Content-Length": String(png.byteLength), "Content-Type": "image/png" },
+            body: png,
+          }, secretKey),
+        ),
       );
 
-    const first = await put();
+    const first = await put(sk);
     assertEquals(first.status, 201);
     const stored = await first.json() as { sha256: string };
     await db.execute({ sql: "UPDATE blobs SET uploaded = 1000 WHERE sha256 = ?", args: [stored.sha256] });
 
     const before = Math.floor(Date.now() / 1000);
-    const second = await put();
+    const second = await put(generateSecretKey());
     assertEquals(second.status, 201);
     const descriptor = await second.json() as { sha256: string; uploaded: number };
     assertEquals(descriptor.sha256, stored.sha256);
@@ -424,10 +442,9 @@ Deno.test({
     const smallConfig = ConfigSchema.parse({
       publicDomain: "localhost",
       storage: { rules: [{ type: "image/*", expiration: "1 month" }] },
-      upload: { requireAuth: false, enabled: true },
+      upload: { enabled: true },
       media: {
         enabled: true,
-        requireAuth: false,
         requirePubkeyInRule: false,
         maxSize: 100,
         tmpDir: join(tmpDir, "media-stream-maxsize"),
@@ -437,14 +454,17 @@ Deno.test({
 
     try {
       const res = await smallApp.fetch(
-        new Request("http://localhost/media", {
-          method: "PUT",
-          headers: {
-            "Content-Length": "100",
-            "Content-Type": "image/png",
-          },
-          body: new Uint8Array(101),
-        }),
+        new Request(
+          "http://localhost/media",
+          await signedInit({
+            method: "PUT",
+            headers: {
+              "Content-Length": "100",
+              "Content-Type": "image/png",
+            },
+            body: new Uint8Array(101),
+          }),
+        ),
       );
       assertEquals(res.status, 413);
       await res.body?.cancel();
@@ -536,6 +556,18 @@ for (
   });
 }
 
+Deno.test({
+  name: "PUT and HEAD /media: no auth returns 401",
+  async fn() {
+    for (const method of ["PUT", "HEAD"]) {
+      const res = await app.fetch(new Request("http://localhost/media", { method }));
+      assertEquals(res.status, 401, method);
+      await res.body?.cancel();
+    }
+  },
+  ...testOpts,
+});
+
 // ---------------------------------------------------------------------------
 // HEAD /media — acceptable request (200)
 // ---------------------------------------------------------------------------
@@ -544,7 +576,7 @@ Deno.test({
   name: "HEAD /media: acceptable request returns 200",
   async fn() {
     const res = await app.fetch(
-      new Request("http://localhost/media", { method: "HEAD" }),
+      new Request("http://localhost/media", await signedInit({ method: "HEAD" })),
     );
     assertEquals(res.status, 200);
     await res.body?.cancel();
@@ -560,10 +592,13 @@ Deno.test({
   name: "HEAD /media: oversized X-Content-Length returns 413",
   async fn() {
     const res = await app.fetch(
-      new Request("http://localhost/media", {
-        method: "HEAD",
-        headers: { "X-Content-Length": "999999999" },
-      }),
+      new Request(
+        "http://localhost/media",
+        await signedInit({
+          method: "HEAD",
+          headers: { "X-Content-Length": "999999999" },
+        }),
+      ),
     );
     assertEquals(res.status, 413);
     await res.body?.cancel();
@@ -579,10 +614,13 @@ Deno.test({
   name: "HEAD /media: disallowed X-Content-Type returns 415",
   async fn() {
     const res = await app.fetch(
-      new Request("http://localhost/media", {
-        method: "HEAD",
-        headers: { "X-Content-Type": "application/x-executable" },
-      }),
+      new Request(
+        "http://localhost/media",
+        await signedInit({
+          method: "HEAD",
+          headers: { "X-Content-Type": "application/x-executable" },
+        }),
+      ),
     );
     assertEquals(res.status, 415);
     await res.body?.cancel();
@@ -600,10 +638,13 @@ for (
     name: `HEAD /media: rejects envelope X-Content-Type ${contentType}`,
     async fn() {
       const res = await app.fetch(
-        new Request("http://localhost/media", {
-          method: "HEAD",
-          headers: { "X-Content-Type": contentType },
-        }),
+        new Request(
+          "http://localhost/media",
+          await signedInit({
+            method: "HEAD",
+            headers: { "X-Content-Type": contentType },
+          }),
+        ),
       );
 
       assertEquals(res.status, 415);
@@ -617,13 +658,16 @@ Deno.test({
   name: "HEAD /media: X-Content-Type takes precedence over Content-Type",
   async fn() {
     const res = await app.fetch(
-      new Request("http://localhost/media", {
-        method: "HEAD",
-        headers: {
-          "X-Content-Type": "image/png",
-          "Content-Type": "multipart/form-data",
-        },
-      }),
+      new Request(
+        "http://localhost/media",
+        await signedInit({
+          method: "HEAD",
+          headers: {
+            "X-Content-Type": "image/png",
+            "Content-Type": "multipart/form-data",
+          },
+        }),
+      ),
     );
 
     assertEquals(res.status, 200);
@@ -635,10 +679,13 @@ Deno.test({
   name: "HEAD /media: falls back to envelope Content-Type",
   async fn() {
     const res = await app.fetch(
-      new Request("http://localhost/media", {
-        method: "HEAD",
-        headers: { "Content-Type": "multipart/form-data; boundary=fallback" },
-      }),
+      new Request(
+        "http://localhost/media",
+        await signedInit({
+          method: "HEAD",
+          headers: { "Content-Type": "multipart/form-data; boundary=fallback" },
+        }),
+      ),
     );
 
     assertEquals(res.status, 415);

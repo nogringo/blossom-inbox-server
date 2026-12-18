@@ -6,13 +6,10 @@ Deno.test("landing island exposes optimization preset only when media is enabled
     for (const optimizeByDefault of [false, true]) {
       const html = String(
         await UploadIsland({
-          requireAuth: true,
           uploadEnabled: true,
           mediaEnabled,
-          mediaRequireAuth: true,
           optimizeByDefault,
           mirrorEnabled: true,
-          mirrorRequireAuth: true,
         }),
       );
       assertEquals(html.includes(`data-optimize-by-default="${mediaEnabled && optimizeByDefault}"`), true);

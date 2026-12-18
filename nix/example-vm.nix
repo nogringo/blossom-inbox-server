@@ -19,10 +19,6 @@
           }
         ];
       };
-
-      # Keep the demonstration easy to exercise with curl. Production servers
-      # should normally require a valid BUD-11 Nostr authorization event.
-      upload.requireAuth = false;
     };
   };
 

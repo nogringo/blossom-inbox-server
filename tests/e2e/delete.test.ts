@@ -219,7 +219,7 @@ Deno.test({
 });
 
 Deno.test({
-  name: "DELETE blob: missing auth when required returns 401",
+  name: "DELETE blob: missing auth returns 401",
   async fn() {
     // Upload a fresh blob so it exists in the DB
     const freshData = new TextEncoder().encode("auth required test blob xyz");

@@ -573,6 +573,33 @@ Deno.test({
 });
 
 Deno.test({
+  name: "PUT /mirror: no token returns 401 before the origin fetch",
+  async fn() {
+    const originalFetch = globalThis.fetch;
+    let originHits = 0;
+    globalThis.fetch = () => {
+      originHits++;
+      return Promise.resolve(new Response("unreachable"));
+    };
+
+    try {
+      await assertStatus(
+        send(openApp, "/mirror", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: "https://1.1.1.1/blob" }),
+        }),
+        401,
+      );
+      assertEquals(originHits, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  },
+  ...testOpts,
+});
+
+Deno.test({
   name: "pin e2e teardown: shutdown shared servers",
   async fn() {
     await cleanup();
